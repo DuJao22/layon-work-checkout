@@ -321,8 +321,10 @@ python3 -m unittest discover -s tests -v
 7. **Checkout Mercado Pago (esta versão)**: em **Environment**, colar
    **somente** `MERCADO_PAGO_ACCESS_TOKEN` (access token da conta
    Mercado Pago; nunca no código, repo ou chat). Depois entrar em
-   `/admin/cobranca` e **ligar a cobrança** (nasce desligada): preço
-   padrão R$ 10 por confirmação trabalhada, carência de 3 dias após o
+   `/admin/cobranca` e **ligar a cobrança** (nasce desligada): **10
+   confirmações gratuitas de teste por empresa** e, da 11ª em diante,
+   preço padrão R$ 10 por confirmação trabalhada, carência de 3 dias
+   após o
    fechamento da semana. Sem o token, o sistema funciona normal e a
    página da fatura avisa "cobrança ainda não ativada". O webhook é
    `/webhooks/mercado-pago` (o sistema informa essa URL ao Mercado
@@ -351,9 +353,18 @@ dinâmica do admin geral** (KPIs reais, online agora, funil, gráfico,
 presenças/ausências/comparecimento/bloqueados/a pagar/pago, rankings,
 saúde do sistema + bloqueio, categorias e moderação).
 
-**Cobrança da plataforma (só nesta cópia)**: R$ 10 por freelancer
-confirmado que realmente trabalhou (presença em lista fechada; falta
-não cobra, freelancer nunca paga), fatura semanal seg–dom por empresa
+**Cobrança da plataforma (só nesta cópia)**: **limite gratuito de
+teste — as primeiras 10 confirmações trabalhadas de cada empresa são
+grátis** (cota configurável pelo admin, extrato mostra "teste:
+usadas/10" e cada item gratuito como R$ 0); **a partir da 11ª
+confirmação, R$ 10 por pessoa confirmada que realmente trabalhou**
+(presença em lista fechada; falta não cobra, freelancer nunca paga).
+Semana só com itens gratuitos gera fatura R$ 0, sem Pix. A cota é
+consumida na ordem de registro das presenças após a ativação; item já
+lançado nunca é reprecificado — mudar a cota ou corrigir uma presença
+não transforma item cobrado em gratuito nem o contrário (a vaga
+liberada por correção vale para a próxima confirmação nova), sem
+cobrança retroativa. Fatura semanal seg–dom por empresa
 com extrato detalhado em `/empresa/faturas`, Pix do Mercado Pago
 gerado dentro do sistema no valor exato do saldo (QR + copia e cola,
 descrição personalizada), webhook com conferência na API + botão
@@ -361,7 +372,8 @@ descrição personalizada), webhook com conferência na API + botão
 de publicação com fatura vencida além da carência (admin libera ou
 baixa manual). Correção de presença ajusta fatura aberta e gera
 crédito registrado em fatura paga. Admin em `/admin/cobranca`:
-liga/desliga, preço, carência, faturas por empresa/semana e receita
+liga/desliga, preço, cota gratuita, carência, teste usado por empresa,
+faturas por empresa/semana e receita
 (faturado/recebido/em aberto/atrasado, também na dashboard).
 
 Fora por enquanto (etapas 2–3 do plano): confirmação automática,
