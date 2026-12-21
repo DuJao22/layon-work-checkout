@@ -1,9 +1,13 @@
-# Layon Work — serviço web Python no Render (plano free).
-# As 4 variáveis abaixo são preenchidas pelo admin geral direto no Render
+# Layon Work Checkout — cópia com checkout Mercado Pago, serviço web
+# Python no Render (plano free). O projeto principal (layon-work)
+# segue separado, sem cobrança.
+# As variáveis abaixo são preenchidas pelo admin geral direto no Render
 # (Environment). Nenhum valor secreto vive neste arquivo nem no repo.
+# Web Push (PWA): o sistema gera as chaves VAPID sozinho e guarda no
+# banco — nenhuma variável VAPID precisa ser preenchida.
 services:
   - type: web
-    name: layon-work
+    name: layon-work-checkout
     runtime: python
     plan: free
     buildCommand: "true"  # sem dependências: só biblioteca padrão do Python
@@ -20,18 +24,9 @@ services:
         sync: false
       - key: TURSO_TOKEN
         sync: false
-      # Versão com checkout Mercado Pago: SOMENTE o access token.
+      # Checkout Mercado Pago: SOMENTE o access token.
       # O admin cola direto no Render (Environment), nunca no chat
       # nem no repo. Sem ele, o sistema funciona e a página da
       # fatura avisa "cobrança ainda não ativada".
       - key: MERCADO_PAGO_ACCESS_TOKEN
-        sync: false
-      # Web Push (PWA): NÃO precisa preencher — o sistema gera o par de
-      # chaves VAPID sozinho e guarda no banco. Estas variáveis são
-      # opcionais, só para quem quiser chave própria (têm prioridade).
-      - key: VAPID_PUBLIC_KEY
-        sync: false
-      - key: VAPID_PRIVATE_KEY
-        sync: false
-      - key: VAPID_SUBJECT
         sync: false
