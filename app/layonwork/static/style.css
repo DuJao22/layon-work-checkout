@@ -438,3 +438,8 @@ button.btn:disabled{opacity:.45;cursor:not-allowed;transform:none;box-shadow:non
 .historico-item h3{display:flex;align-items:center;gap:.5rem;flex-wrap:wrap}
 .filtro-historico{display:grid;grid-template-columns:1fr 1fr auto;gap:.6rem;align-items:end}
 @media(max-width:560px){.filtro-historico{grid-template-columns:1fr}}
+
+/* Chave Pix do freelancer confirmado (empresa copia e deposita) */
+.chave-pix{display:flex;gap:.5rem;flex-wrap:wrap;align-items:center;margin:.5rem 0;padding:.55rem .7rem;background:#eef2ff;border:1px solid #c7d2fe;border-radius:12px;font-size:.92rem}
+.chave-pix code{font-weight:700;word-break:break-all}
+.chave-pix-ausente{color:#92400e;font-weight:600}

@@ -475,6 +475,38 @@
   setTimeout(sair, 2050);
 })();
 
+// Botão "Copiar chave" (chave Pix do freelancer confirmado): copia e
+// confirma no próprio botão. Sem Clipboard API (http antigo), cai
+// para textarea temporário + execCommand.
+(function () {
+  document.querySelectorAll("[data-copiar-chave]").forEach(function (btn) {
+    btn.addEventListener("click", function () {
+      var chave = btn.getAttribute("data-copiar-chave") || "";
+      function confirmar() {
+        var original = btn.textContent;
+        btn.textContent = "Copiado ✓";
+        setTimeout(function () { btn.textContent = original; }, 2000);
+      }
+      function fallback() {
+        var area = document.createElement("textarea");
+        area.value = chave;
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        try { document.execCommand("copy"); confirmar(); }
+        catch (e) { /* chave continua visível para copiar na mão */ }
+        area.remove();
+      }
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(chave).then(confirmar, fallback);
+      } else {
+        fallback();
+      }
+    });
+  });
+})();
+
 // Hero cinematográfico da landing: estágios de entrada, reveal no
 // scroll e parallax leve das formas. Só roda sem prefers-reduced-motion;
 // sem JS (ou com movimento reduzido) o conteúdo já nasce visível e o CTA
