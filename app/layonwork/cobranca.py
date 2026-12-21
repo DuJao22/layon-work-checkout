@@ -19,12 +19,18 @@ Modelo (decisão de João):
   (carência configurável pelo admin). Vencida além da carência, a
   empresa fica pausada para publicar novas diárias até quitar — o
   admin pode liberar uma fatura específica.
-- Pagamento por Pix do Mercado Pago DENTRO do sistema: a página da
-  fatura gera a cobrança no valor exato do saldo (QR code + copia e
-  cola na própria página), com descrição personalizada. O webhook do
-  Mercado Pago baixa a fatura automaticamente (o pagamento é sempre
-  conferido na API — o corpo do webhook nunca é confiado sozinho) e o
-  botão "já paguei / verificar" consulta o status como reserva.
+- Pagamento por Pix do Mercado Pago DENTRO do sistema, pela API de
+  Orders (Checkout Transparente; a API de Payments foi descontinuada):
+  a página da fatura cria uma order online no valor exato do saldo
+  (QR code + copia e cola na própria página), com descrição
+  personalizada. O webhook do tópico "Order (Mercado Pago)" — que
+  João configura uma vez no painel da aplicação apontando para
+  /webhooks/mercado-pago, pois a API de Orders não aceita
+  notification_url na criação — baixa a fatura automaticamente (a
+  order é sempre conferida na API; o corpo do webhook nunca é
+  confiado sozinho) e o botão "já paguei / verificar" consulta o
+  status como reserva. Status da order action_required/
+  waiting_transfer = aguardando; processed/accredited = pago.
 - João configura SOMENTE a variável MERCADO_PAGO_ACCESS_TOKEN (cola
   direto no Render). Sem token, o sistema funciona normal e a página
   da fatura avisa "cobrança ainda não ativada". O token nunca é
@@ -730,9 +736,33 @@ class MercadoPago:
                        "tente de novo em instantes")
         return dados
 
+    @staticmethod
+    def _status_interno(dados, pagamento):
+        """Traduz status da order (API de Orders) p/ o vocabulário local."""
+        status = (pagamento.get("status") or dados.get("status") or "")
+        detalhe = (pagamento.get("status_detail")
+                   or dados.get("status_detail") or "")
+        if status == "processed" or detalhe == "accredited":
+            return "approved"
+        if status in ("action_required", "processing", "in_process",
+                      "pending", "created"):
+            return "pending"
+        return status or "pending"
+
+    @staticmethod
+    def _pagamento_da_order(dados):
+        pagamentos = ((dados.get("transactions") or {})
+                      .get("payments") or [])
+        return pagamentos[0] if pagamentos else {}
+
     def criar_pix(self, fatura, empresa, email, base_url=None,
                   momento=None):
-        """Cria a cobrança Pix no valor exato do saldo da fatura."""
+        """Cria a order Pix (API de Orders) no valor exato do saldo.
+
+        base_url é mantido por compatibilidade, mas não vai no corpo:
+        a API de Orders não aceita notification_url na criação — o
+        webhook do tópico Order é configurado no painel da aplicação.
+        """
         momento = momento or dom.agora()
         saldo = fatura["total_centavos"] - fatura["valor_pago_centavos"]
         expira = momento + timedelta(hours=PIX_VALIDADE_HORAS)
@@ -743,43 +773,53 @@ class MercadoPago:
             f" — {empresa['nome']} — "
             f"{fatura.get('qtd_cobradas', fatura['qtd_itens'])} "
             f"confirmação(ões) cobrada(s)")[:255]
+        valor = f"{saldo / 100:.2f}"
         pagador = {"email": email}
         cpf = re.sub(r"\D", "", empresa.get("cpf") or "")
         if len(cpf) == 11:
             pagador["identification"] = {"type": "CPF", "number": cpf}
         corpo = {
-            "transaction_amount": round(saldo / 100, 2),
-            "description": descricao,
-            "payment_method_id": "pix",
-            "payer": pagador,
+            "type": "online",
+            "processing_mode": "automatic",
+            "total_amount": valor,
             "external_reference": f"layonwork-fatura-{fatura['id']}",
-            "date_of_expiration":
-                expira.strftime("%Y-%m-%dT%H:%M:%S.000-03:00"),
+            "description": descricao,
+            "transactions": {"payments": [{
+                "amount": valor,
+                "payment_method": {"id": "pix", "type": "bank_transfer"},
+                # ISO 8601 duration; Pix aceita de 30 min a 30 dias.
+                "expiration_time": f"PT{PIX_VALIDADE_HORAS}H",
+            }]},
+            "payer": pagador,
         }
-        if base_url:
-            corpo["notification_url"] = (base_url.rstrip("/")
-                                         + "/webhooks/mercado-pago")
-        dados = self._chamar("POST", "/v1/payments", corpo,
+        dados = self._chamar("POST", "/v1/orders", corpo,
                              idempotencia=secrets.token_hex(16))
-        transacao = ((dados.get("point_of_interaction") or {})
-                     .get("transaction_data") or {})
+        pagamento = self._pagamento_da_order(dados)
+        metodo = pagamento.get("payment_method") or {}
         return {
+            # Guardamos o id da ORDER (ORD...): é ele que o webhook do
+            # tópico Order entrega e que o GET /v1/orders/{id} consulta.
             "mp_payment_id": str(dados.get("id") or ""),
-            "status": dados.get("status") or "pending",
-            "qr_code": transacao.get("qr_code") or "",
-            "qr_code_base64": transacao.get("qr_code_base64") or "",
+            "status": self._status_interno(dados, pagamento),
+            "qr_code": metodo.get("qr_code") or "",
+            "qr_code_base64": metodo.get("qr_code_base64") or "",
             "valor_centavos": saldo,
             "expira_em": dom.fmt_dt(expira),
             "descricao": descricao,
         }
 
     def consultar_pagamento(self, mp_payment_id):
-        dados = self._chamar("GET", f"/v1/payments/{mp_payment_id}")
+        """Consulta a order na API de Orders e traduz o status."""
+        dados = self._chamar("GET", f"/v1/orders/{mp_payment_id}")
+        pagamento = self._pagamento_da_order(dados)
+        bruto = (pagamento.get("paid_amount")
+                 or dados.get("total_paid_amount")
+                 or pagamento.get("amount")
+                 or dados.get("total_amount") or 0)
         return {
             "mp_payment_id": str(dados.get("id") or mp_payment_id),
-            "status": dados.get("status") or "",
-            "valor_centavos": int(round(
-                float(dados.get("transaction_amount") or 0) * 100)),
+            "status": self._status_interno(dados, pagamento),
+            "valor_centavos": int(round(float(bruto) * 100)),
             "external_reference": dados.get("external_reference") or "",
         }
 
@@ -903,7 +943,8 @@ def verificar_pagamento(db, empresa_id, fatura_id, cliente=None,
 def processar_webhook(db, corpo, query=None, cliente=None, momento=None):
     """Webhook do Mercado Pago: extrai o id, CONFERE na API e baixa.
 
-    Nunca confia no corpo: só baixa se a API disser 'approved' e a
+    Nunca confia no corpo: só baixa se a API disser paga
+    (processed/accredited) e a
     referência externa apontar para uma fatura nossa. Retorna True se
     algo foi baixado. Notificação estranha é ignorada em silêncio
     (resposta 200 para o Mercado Pago não repetir à toa).
@@ -917,7 +958,7 @@ def processar_webhook(db, corpo, query=None, cliente=None, momento=None):
     tipo = corpo.get("type") or corpo.get("topic") or ""
     if query and not tipo:
         tipo = (query.get("type") or query.get("topic") or [""])[0]
-    if not mp_id or (tipo and tipo != "payment"):
+    if not mp_id or (tipo and tipo not in ("order", "orders")):
         return False
     cliente = cliente or MercadoPago()
     if not cliente.configurado:
