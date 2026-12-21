@@ -326,10 +326,18 @@ python3 -m unittest discover -s tests -v
    preço padrão R$ 10 por confirmação trabalhada, carência de 3 dias
    após o
    fechamento da semana. Sem o token, o sistema funciona normal e a
-   página da fatura avisa "cobrança ainda não ativada". O webhook é
-   `/webhooks/mercado-pago` (o sistema informa essa URL ao Mercado
-   Pago ao gerar cada Pix e sempre confere o pagamento na API antes
-   de baixar a fatura).
+   página da fatura avisa "cobrança ainda não ativada". A integração
+   usa a **API de Orders** (Checkout Transparente; aplicação criada
+   como Checkout Transparente + API de Orders — a API de Payments
+   será descontinuada). O webhook é `/webhooks/mercado-pago`: como a
+   API de Orders não aceita `notification_url` na criação, é preciso
+   configurar **uma vez** no painel da aplicação (Suas integrações →
+   aplicação → Configuração de webhooks → ambiente Produção): URL
+   `https://<servico>.onrender.com/webhooks/mercado-pago` e evento
+   **Order (Mercado Pago)**. O sistema sempre confere a order na API
+   antes de baixar a fatura, e o botão "já paguei / verificar" é a
+   reserva. A conta precisa ter chave Pix cadastrada no Mercado
+   Pago para o Pix ser oferecido.
 8. Monitoramento (UptimeRobot): monitor HTTP(s) em
    `https://<servico>.onrender.com/api/health`. O servidor responde
    `HEAD` como o `GET` correspondente (mesmo status e cabeçalhos, sem
@@ -365,7 +373,7 @@ lançado nunca é reprecificado — mudar a cota ou corrigir uma presença
 não transforma item cobrado em gratuito nem o contrário (a vaga
 liberada por correção vale para a próxima confirmação nova), sem
 cobrança retroativa. Fatura semanal seg–dom por empresa
-com extrato detalhado em `/empresa/faturas`, Pix do Mercado Pago
+com extrato detalhado em `/empresa/faturas`, Pix do Mercado Pago (API de Orders)
 gerado dentro do sistema no valor exato do saldo (QR + copia e cola,
 descrição personalizada), webhook com conferência na API + botão
 "já paguei / verificar", vencimento 3 dias após o fechamento e pausa
