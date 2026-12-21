@@ -1,0 +1,3 @@
+# Layon Work não tem dependências externas: roda só com a biblioteca
+# padrão do Python 3.12 (http.server, sqlite3, urllib para a API HTTP
+# do Turso/libSQL). Este arquivo existe para o Render reconhecer o projeto.
