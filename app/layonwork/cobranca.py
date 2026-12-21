@@ -1,9 +1,19 @@
 """Cobrança da plataforma (versão com checkout Mercado Pago).
 
 Modelo (decisão de João):
-- R$ 10 por freelancer confirmado que REALMENTE trabalhou (presença
-  "presente" em lista fechada) — nunca por clique de confirmação nem
-  por falta. Freelancer nunca paga nada.
+- Limite gratuito de teste: as primeiras 10 confirmações trabalhadas
+  de cada empresa (cota configurável pelo admin) são R$ 0, lançadas
+  no extrato como "teste gratuito"; a partir da 11ª, R$ 10 por
+  freelancer confirmado que REALMENTE trabalhou (presença "presente"
+  em lista fechada) — nunca por clique de confirmação nem por falta.
+  Freelancer nunca paga nada.
+- A cota é consumida na ordem em que as presenças são registradas
+  (fechamento da lista/sincronização) após a ativação. Item já
+  lançado NUNCA é reprecificado: mudar a cota (para mais ou menos)
+  ou corrigir uma presença não transforma item cobrado em gratuito
+  nem item gratuito em cobrado — a vaga liberada por uma correção
+  vale para a próxima confirmação nova. Assim não há cobrança
+  retroativa indevida nem crédito surpresa.
 - Fatura semanal por empresa (segunda a domingo, pela data da diária),
   com extrato detalhado. Fecha no domingo; vence 3 dias depois
   (carência configurável pelo admin). Vencida além da carência, a
@@ -41,19 +51,21 @@ from . import domain as dom
 Erro = dom.Erro
 
 PRECO_PADRAO_CENTAVOS = 1000          # R$ 10,00 por confirmação trabalhada
+COTA_GRATUITA_PADRAO = 10             # confirmações de teste por empresa
 CARENCIA_PADRAO_DIAS = 3              # dias após o fechamento (domingo)
 PIX_VALIDADE_HORAS = 24
 MP_API = "https://api.mercadopago.com"
 
 _CHAVES = ("cobranca_ativa", "cobranca_preco_centavos",
-           "cobranca_carencia_dias", "cobranca_ativada_em")
+           "cobranca_carencia_dias", "cobranca_ativada_em",
+           "cobranca_cota_gratuita")
 
 
 # ------------------------------------------------------------ configuração
 def _config_bruta(db):
     linhas = db.query(
         "SELECT chave, valor FROM configuracao_sistema WHERE chave IN "
-        "(?,?,?,?)", _CHAVES)
+        "(?,?,?,?,?)", _CHAVES)
     return {l["chave"]: l["valor"] for l in linhas}
 
 
@@ -70,7 +82,8 @@ def configuracao(db):
     """Configuração da cobrança. Nasce DESLIGADA: o admin liga em
     /admin/cobranca depois de colar o access token no Render — assim
     nenhuma empresa é pausada antes de existir meio de pagar.
-    Padrões: R$ 10 por confirmação trabalhada, carência de 3 dias."""
+    Padrões: 10 confirmações gratuitas de teste por empresa, depois
+    R$ 10 por confirmação trabalhada, carência de 3 dias."""
     bruta = _config_bruta(db)
     try:
         preco = int(bruta.get("cobranca_preco_centavos")
@@ -82,9 +95,16 @@ def configuracao(db):
                        or CARENCIA_PADRAO_DIAS)
     except ValueError:
         carencia = CARENCIA_PADRAO_DIAS
+    try:
+        cota = int(bruta.get("cobranca_cota_gratuita")
+                   if bruta.get("cobranca_cota_gratuita") is not None
+                   else COTA_GRATUITA_PADRAO)
+    except ValueError:
+        cota = COTA_GRATUITA_PADRAO
     return {
         "ativa": bruta.get("cobranca_ativa", "0") == "1",
         "preco_centavos": max(preco, 0),
+        "cota_gratuita": min(max(cota, 0), 10000),
         "carencia_dias": min(max(carencia, 0), 30),
         "ativada_em": bruta.get("cobranca_ativada_em"),
         "mercado_pago_configurado": bool(token_mercado_pago()),
@@ -92,23 +112,27 @@ def configuracao(db):
 
 
 def salvar_configuracao(db, ativa, preco_centavos, carencia_dias,
-                        momento=None):
-    """Admin liga/desliga e define preço/carência.
+                        momento=None, cota_gratuita=COTA_GRATUITA_PADRAO):
+    """Admin liga/desliga e define preço/carência/cota gratuita.
 
     Ao (re)ligar, carimba ativada_em: presença fechada antes disso não
     entra em fatura (sem cobrança retroativa do período desligado).
-    Preço novo vale só para itens novos; item já faturado mantém o
-    preço da época.
+    Preço e cota novos valem só para itens novos; item já lançado
+    mantém o valor da época (gratuito continua gratuito, cobrado
+    continua cobrado — sem reprecificação retroativa).
     """
     momento = momento or dom.agora()
     if preco_centavos < 0 or preco_centavos > 100_000:
         raise Erro("preço por confirmação inválido")
     if not 0 <= carencia_dias <= 30:
         raise Erro("carência precisa ser de 0 a 30 dias")
+    if not 0 <= cota_gratuita <= 10000:
+        raise Erro("cota gratuita precisa ser de 0 a 10000 confirmações")
     antes = configuracao(db)
     _gravar_config(db, "cobranca_ativa", "1" if ativa else "0", momento)
     _gravar_config(db, "cobranca_preco_centavos", preco_centavos, momento)
     _gravar_config(db, "cobranca_carencia_dias", carencia_dias, momento)
+    _gravar_config(db, "cobranca_cota_gratuita", cota_gratuita, momento)
     if ativa and (not antes["ativa"] or not antes["ativada_em"]):
         # Microssegundos: presença fechada no mesmo segundo, mas antes
         # de religar, não entra (sem retroativo).
@@ -116,7 +140,8 @@ def salvar_configuracao(db, ativa, preco_centavos, carencia_dias,
                        momento.strftime("%Y-%m-%dT%H:%M:%S.%f"), momento)
     dom.auditar(db, "admin", "cobranca_configuracao",
                 f"ativa={int(bool(ativa))} preco_centavos={preco_centavos} "
-                f"carencia_dias={carencia_dias}")
+                f"carencia_dias={carencia_dias} "
+                f"cota_gratuita={cota_gratuita}")
     return configuracao(db)
 
 
@@ -133,6 +158,48 @@ def _garantir_ativada_em(db, cfg, momento):
 def token_mercado_pago():
     """Só o access token, só do ambiente. Nunca logar este valor."""
     return os.environ.get("MERCADO_PAGO_ACCESS_TOKEN", "").strip()
+
+
+def _cota_usada(db, empresa_id):
+    """Confirmações gratuitas já consumidas pela empresa: item de
+    teste cuja presença continua presente (correção para ausente
+    libera a vaga da cota para a próxima confirmação nova)."""
+    linha = db.query(
+        "SELECT COUNT(*) AS n FROM itens_fatura i "
+        "JOIN faturas f ON f.id = i.fatura_id "
+        "JOIN presencas p ON p.id = i.presenca_id "
+        "WHERE f.empresa_id = ? AND i.tipo = 'confirmacao' "
+        "AND i.gratuito = 1 AND f.status != 'cancelada' "
+        "AND p.status = 'presente'", (empresa_id,))[0]
+    return int(linha["n"] or 0)
+
+
+def saldo_cota(db, empresa_id, cfg=None):
+    """Saldo do teste gratuito da empresa: cota, usadas e restantes."""
+    cfg = cfg or configuracao(db)
+    usadas = _cota_usada(db, empresa_id)
+    return {"cota": cfg["cota_gratuita"], "usadas": usadas,
+            "restantes": max(cfg["cota_gratuita"] - usadas, 0)}
+
+
+def cotas_admin(db, cfg=None, limite=100):
+    """Cota de teste usada por empresa, para a tela do admin."""
+    cfg = cfg or configuracao(db)
+    linhas = db.query(
+        "SELECT u.id AS empresa_id, u.nome AS empresa_nome, "
+        "COUNT(i.id) AS usadas FROM usuarios u "
+        "LEFT JOIN faturas f ON f.empresa_id = u.id "
+        "AND f.status != 'cancelada' "
+        "LEFT JOIN itens_fatura i ON i.fatura_id = f.id "
+        "AND i.tipo = 'confirmacao' AND i.gratuito = 1 "
+        "AND EXISTS (SELECT 1 FROM presencas p WHERE p.id = i.presenca_id "
+        "AND p.status = 'presente') "
+        "WHERE u.tipo = 'empresa' GROUP BY u.id, u.nome "
+        "ORDER BY usadas DESC, u.nome LIMIT ?", (limite,))
+    return [dict(l, usadas=int(l["usadas"] or 0), cota=cfg["cota_gratuita"],
+                 restantes=max(cfg["cota_gratuita"]
+                               - int(l["usadas"] or 0), 0))
+            for l in linhas]
 
 
 # ------------------------------------------------------------------ semana
@@ -168,7 +235,8 @@ def _fatura_aberta(db, empresa_id, semana_inicio, semana_fim, cfg, momento):
 def buscar_fatura(db, fatura_id):
     linhas = db.query(
         "SELECT f.*, u.nome AS empresa_nome, u.email_cobranca, u.cpf "
-        "AS empresa_cpf FROM faturas f JOIN usuarios u "
+        "AS empresa_cpf, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0) AS qtd_cobradas, "
+        "f.id AS _id FROM faturas f JOIN usuarios u "
         "ON u.id = f.empresa_id WHERE f.id = ?", (fatura_id,))
     return linhas[0] if linhas else None
 
@@ -288,8 +356,9 @@ def sincronizar_presenca(db, presenca_id, momento=None,
                          ignorar_corte=False):
     """Espelha uma presença na fatura da empresa. Idempotente.
 
-    - presente em lista fechada -> item de R$ preço na fatura da semana
-      da diária (uma vez só, pela chave da presença);
+    - presente em lista fechada -> item na fatura da semana da diária
+      (uma vez só, pela chave da presença): R$ 0 "teste gratuito"
+      enquanto houver cota da empresa, senão R$ preço;
     - virou ausente com fatura aberta -> item sai e o total ajusta;
     - virou ausente com fatura paga -> crédito registrado na fatura
       atual;
@@ -330,23 +399,37 @@ def sincronizar_presenca(db, presenca_id, momento=None,
         segunda, domingo = semana_de(p["data"])
         fatura = _fatura_aberta(db, p["empresa_id"], segunda, domingo,
                                 cfg, momento)
+        usadas = _cota_usada(db, p["empresa_id"])
+        gratuito = usadas < cfg["cota_gratuita"]
+        descricao = f"{p['funcao']} — {p['freelancer_nome']} trabalhou"
+        if gratuito:
+            descricao += (f" — teste gratuito "
+                          f"({usadas + 1}/{cfg['cota_gratuita']})")
         db.execute(
             "INSERT OR IGNORE INTO itens_fatura (fatura_id, presenca_id, "
             "diaria_id, freelancer_id, data, descricao, valor_centavos, "
-            "tipo, chave, criado_em) VALUES (?,?,?,?,?,?,?,"
-            "'confirmacao',?,?)",
+            "preco_centavos, gratuito, tipo, chave, criado_em) "
+            "VALUES (?,?,?,?,?,?,?,?,?,'confirmacao',?,?)",
             (fatura["id"], presenca_id, p["diaria_id"], p["freelancer_id"],
-             p["data"],
-             f"{p['funcao']} — {p['freelancer_nome']} trabalhou",
-             cfg["preco_centavos"], chave_item, dom.fmt_dt(momento)))
+             p["data"], descricao,
+             0 if gratuito else cfg["preco_centavos"],
+             cfg["preco_centavos"], 1 if gratuito else 0,
+             chave_item, dom.fmt_dt(momento)))
         return _recalcular_fatura(db, fatura["id"], momento)
     # ausente: falta nunca é cobrada
     if not item:
         return None
     fatura = buscar_fatura(db, item["fatura_id"])
     if fatura["status"] == "aberta" and not fatura["valor_pago_centavos"]:
+        # Sai o item (cobrado ou gratuito): a vaga da cota, se era
+        # teste, fica liberada para a próxima confirmação nova.
         db.execute("DELETE FROM itens_fatura WHERE id = ?", (item["id"],))
         return _recalcular_fatura(db, fatura["id"], momento)
+    if not item["valor_centavos"]:
+        # Teste gratuito em fatura já fechada/paga: nada a creditar;
+        # a cota é liberada porque a presença não está mais presente
+        # (e volta a consumir se a correção for desfeita).
+        return fatura
     # Fatura paga (ou parcialmente paga): crédito registrado.
     _lancar_ajuste(
         db, p["empresa_id"], -item["valor_centavos"],
@@ -365,6 +448,10 @@ def _desfazer_credito_correcao(db, p, item, momento):
     if not credito:
         return
     credito = credito[0]
+    if not credito["valor_centavos"]:
+        db.execute("DELETE FROM itens_fatura WHERE id = ?",
+                   (credito["id"],))
+        return
     fatura_credito = buscar_fatura(db, credito["fatura_id"])
     if fatura_credito["status"] == "aberta":
         db.execute("DELETE FROM itens_fatura WHERE id = ?",
@@ -396,7 +483,7 @@ def sincronizar_empresa(db, empresa_id, momento=None):
         "WHERE d.empresa_id = ? AND l.status = 'fechada' "
         "AND l.fechada_em > ? AND p.status = 'presente' AND NOT EXISTS "
         "(SELECT 1 FROM itens_fatura i WHERE i.chave = "
-        "'presenca-' || p.id) ORDER BY p.id LIMIT 200",
+        "'presenca-' || p.id) ORDER BY d.data, p.id LIMIT 200",
         (empresa_id, cfg["ativada_em"] or ""))
     for linha in pendentes:
         sincronizar_presenca(db, linha["id"], momento)
@@ -410,7 +497,7 @@ def sincronizar_diaria(db, diaria_id, momento=None):
         return None
     presencas = db.query(
         "SELECT id FROM presencas WHERE diaria_id = ? AND "
-        "status = 'presente'", (diaria_id,))
+        "status = 'presente' ORDER BY id", (diaria_id,))
     fatura = None
     for linha in presencas:
         # Veio do fechamento agora, com a cobrança ativa: entra mesmo
@@ -423,10 +510,15 @@ def sincronizar_diaria(db, diaria_id, momento=None):
             "Fatura da semana atualizada",
             f"Semana de {fatura['semana_inicio'][8:10]}/"
             f"{fatura['semana_inicio'][5:7]}: "
-            f"{fatura['qtd_itens']} confirmação(ões) trabalhada(s), "
-            f"total R$ {fatura['total_centavos'] / 100:.2f} "
-            f"(vencimento {fatura['vencimento'][8:10]}/"
-            f"{fatura['vencimento'][5:7]}).".replace(".", ","),
+            f"{fatura['qtd_itens']} confirmação(ões) trabalhada(s) "
+            f"({fatura.get('qtd_gratuitas', 0)} de teste gratuito, "
+            f"{fatura.get('qtd_cobradas', 0)} cobrada(s)), "
+            f"total R$ {fatura['total_centavos'] / 100:.2f}"
+            + (f" (vencimento {fatura['vencimento'][8:10]}/"
+               f"{fatura['vencimento'][5:7]})"
+               if fatura["total_centavos"] > 0
+               else " — nada a pagar nesta fatura")
+            + ".".replace(".", ","),
             chave=f"fatura-{fatura['id']}-{fatura['total_centavos']}")
     return fatura
 
@@ -511,7 +603,8 @@ def faturas_da_empresa(db, empresa_id, momento=None):
     momento = momento or dom.agora()
     sincronizar_empresa(db, empresa_id, momento)
     linhas = db.query(
-        "SELECT f.*, u.nome AS empresa_nome FROM faturas f "
+        "SELECT f.*, u.nome AS empresa_nome, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0) AS qtd_cobradas, "
+        "f.id AS _id FROM faturas f "
         "JOIN usuarios u ON u.id = f.empresa_id WHERE f.empresa_id = ? "
         "ORDER BY f.semana_inicio DESC, f.id DESC LIMIT 60", (empresa_id,))
     return [_anotar(f, momento) for f in linhas]
@@ -529,7 +622,8 @@ def detalhe_fatura(db, empresa_id, fatura_id, momento=None):
 def faturas_admin(db, momento=None, limite=100):
     momento = momento or dom.agora()
     linhas = db.query(
-        "SELECT f.*, u.nome AS empresa_nome FROM faturas f "
+        "SELECT f.*, u.nome AS empresa_nome, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0) AS qtd_cobradas, "
+        "f.id AS _id FROM faturas f "
         "JOIN usuarios u ON u.id = f.empresa_id "
         "ORDER BY f.semana_inicio DESC, f.id DESC LIMIT ?", (limite,))
     return [_anotar(f, momento) for f in linhas]
@@ -565,6 +659,9 @@ def marcar_fatura_paga_admin(db, fatura_id, momento=None):
         raise Erro("fatura não encontrada")
     if fatura["status"] == "paga":
         raise Erro("esta fatura já está paga")
+    if fatura["total_centavos"] - fatura["valor_pago_centavos"] <= 0:
+        raise Erro("esta fatura não tem saldo a pagar "
+                   "(teste gratuito ou crédito)")
     db.execute(
         "UPDATE faturas SET valor_pago_centavos = total_centavos, "
         "status = 'paga', paga_em = ?, forma_pagamento = 'manual', "
@@ -643,8 +740,9 @@ class MercadoPago:
             f"Layon Work — fatura semana "
             f"{fatura['semana_inicio'][8:10]}/{fatura['semana_inicio'][5:7]}"
             f" a {fatura['semana_fim'][8:10]}/{fatura['semana_fim'][5:7]}"
-            f" — {empresa['nome']} — {fatura['qtd_itens']} "
-            f"confirmação(ões) trabalhada(s)")[:255]
+            f" — {empresa['nome']} — "
+            f"{fatura.get('qtd_cobradas', fatura['qtd_itens'])} "
+            f"confirmação(ões) cobrada(s)")[:255]
         pagador = {"email": email}
         cpf = re.sub(r"\D", "", empresa.get("cpf") or "")
         if len(cpf) == 11:

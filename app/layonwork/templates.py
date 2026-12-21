@@ -1373,8 +1373,9 @@ def dashboard_admin(dados, saude_extra, secoes_gestao):
 
 
 # ------------------------------------------------- cobrança da plataforma
-# Versão com checkout Mercado Pago: fatura semanal da empresa
-# (R$ 10 por confirmação trabalhada), Pix dentro do sistema.
+# Versão com checkout Mercado Pago: primeiras 10 confirmações de
+# teste gratuitas por empresa; depois, fatura semanal de R$ 10 por
+# confirmação trabalhada, Pix dentro do sistema.
 _ESTADOS_FATURA = {
     "paga": ("✅ Paga", "ok"),
     "vencida": ("⚠️ Vencida", "alerta"),
@@ -1396,7 +1397,7 @@ def _semana_rotulo(fatura):
             f"{data_br(fatura['semana_fim'])}")
 
 
-def pagina_faturas_empresa(faturas, cfg, pausada):
+def pagina_faturas_empresa(faturas, cfg, pausada, saldo=None):
     aviso = ""
     if pausada:
         aviso = ('<div class="flash erro" role="alert">⛔ <strong>'
@@ -1421,6 +1422,8 @@ def pagina_faturas_empresa(faturas, cfg, pausada):
         cartoes += f"""<article class="cartao">
           <h3>{_semana_rotulo(f)} {badge_fatura(f)}</h3>
           <p class="meta">{f['qtd_itens']} confirmação(ões) trabalhada(s)
+          ({f.get('qtd_gratuitas', 0)} de teste gratuito ·
+          {f.get('qtd_cobradas', 0)} cobrada(s))
           · total {dinheiro(f['total_centavos'])}
           {'· saldo <strong>' + dinheiro(f['saldo_centavos']) + '</strong>'
            if f['saldo_centavos'] > 0 else ''}
@@ -1432,28 +1435,41 @@ def pagina_faturas_empresa(faturas, cfg, pausada):
                           'Quando um freelancer confirmado trabalhar e a '
                           'lista de presença fechar, a confirmação entra '
                           'na fatura da semana.</p>')
+    saldo = saldo or {"cota": cfg.get("cota_gratuita", 0), "usadas": 0,
+                      "restantes": cfg.get("cota_gratuita", 0)}
     return f"""<h1>🧾 Minhas faturas</h1>
     {aviso}
-    <p class="meta">Você paga {dinheiro(cfg['preco_centavos'])} por
-    freelancer confirmado que realmente trabalhou — falta não é
-    cobrada e o freelancer não paga nada. A fatura fecha no domingo e
-    vence {cfg['carencia_dias']} dia(s) depois.</p>
+    <p class="meta">🎁 <strong>Teste gratuito: as primeiras
+    {saldo['cota']} confirmações trabalhadas da sua empresa são
+    grátis.</strong> A partir da {saldo['cota'] + 1}ª, você paga
+    {dinheiro(cfg['preco_centavos'])} por freelancer confirmado que
+    realmente trabalhou — falta não é cobrada e o freelancer não paga
+    nada. A fatura fecha no domingo e vence {cfg['carencia_dias']}
+    dia(s) depois.</p>
     <div class="numeros">
+      <div><strong>{saldo['usadas']}/{saldo['cota']}</strong>
+      <span>teste gratuito usado · restam {saldo['restantes']}</span></div>
       <div><strong>{dinheiro(em_aberto)}</strong><span>em aberto</span></div>
       <div><strong>{len(faturas)}</strong><span>fatura(s)</span></div>
     </div>
     {cartoes}"""
 
 
-def pagina_fatura_detalhe(fatura, cfg, token, email_cobranca=""):
+def pagina_fatura_detalhe(fatura, cfg, token, email_cobranca="",
+                          saldo=None):
     itens = ""
     for i in fatura["itens"]:
         itens += f"""<article class="cartao">
           <p><strong>{data_br(i['data'])}</strong> · {esc(i['descricao'])}
-          <span class="meta">· {dinheiro(i['valor_centavos'])}</span></p>
+          <span class="meta">· {'R$ 0,00 (teste gratuito)' if i.get('gratuito') else dinheiro(i['valor_centavos'])}</span></p>
         </article>"""
     itens = itens or '<p class="vazio">Nenhum item nesta fatura.</p>'
     pagamento = ""
+    if fatura["saldo_centavos"] <= 0 and fatura["estado"] != "paga":
+        pagamento = ('<div class="flash ok">🎁 Nada a pagar nesta '
+                     'fatura: as confirmações dela estão dentro do '
+                     'teste gratuito (ou cobertas por crédito). '
+                     'Nenhum Pix é gerado.</div>')
     if fatura["estado"] == "paga":
         forma = {"mercado_pago": "Pix (Mercado Pago)",
                  "manual": "baixa manual da administração",
@@ -1513,7 +1529,9 @@ def pagina_fatura_detalhe(fatura, cfg, token, email_cobranca=""):
     <p>{badge_fatura(fatura)}</p>
     <div class="numeros">
       <div><strong>{dinheiro(fatura['total_centavos'])}</strong>
-      <span>total ({fatura['qtd_itens']} confirmação(ões))</span></div>
+      <span>total ({fatura.get('qtd_gratuitas', 0)} de teste gratuito ·
+      {fatura.get('qtd_cobradas', 0)} cobrada(s))</span></div>
+      {f"<div><strong>{saldo['usadas']}/{saldo['cota']}</strong><span>teste gratuito usado · restam {saldo['restantes']}</span></div>" if saldo else ''}
       <div><strong>{dinheiro(max(fatura['saldo_centavos'], 0))}</strong>
       <span>saldo · vence {data_br(fatura['vencimento'])}</span></div>
     </div>
@@ -1523,7 +1541,7 @@ def pagina_fatura_detalhe(fatura, cfg, token, email_cobranca=""):
     <p><a href="/empresa/faturas">← Todas as faturas</a></p>"""
 
 
-def pagina_cobranca_admin(cfg, resumo, faturas, token):
+def pagina_cobranca_admin(cfg, resumo, faturas, token, cotas=None):
     preco = f"{cfg['preco_centavos'] / 100:.2f}".replace(".", ",")
     linhas = ""
     for f in faturas:
@@ -1548,7 +1566,9 @@ def pagina_cobranca_admin(cfg, resumo, faturas, token):
         linhas += f"""<article class="cartao">
           <h3>{esc(f['empresa_nome'])} {badge_fatura(f)}</h3>
           <p class="meta">{_semana_rotulo(f)} · {f['qtd_itens']}
-          confirmação(ões) · total {dinheiro(f['total_centavos'])}
+          confirmação(ões) ({f.get('qtd_gratuitas', 0)} de teste ·
+          {f.get('qtd_cobradas', 0)} cobrada(s))
+          · total {dinheiro(f['total_centavos'])}
           · saldo {dinheiro(max(f['saldo_centavos'], 0))}
           · vencimento {data_br(f['vencimento'])}</p>
           {acoes}
@@ -1580,11 +1600,19 @@ def pagina_cobranca_admin(cfg, resumo, faturas, token):
       {campo("Preço por confirmação trabalhada (R$)", "preco", preco,
              obrigatorio=True,
              dica="Vale para itens novos; fatura já gerada mantém o preço da época.")}
+      {campo("Confirmações gratuitas de teste por empresa", "cota_gratuita",
+             cfg.get('cota_gratuita', 10), tipo="number", obrigatorio=True,
+             dica="As primeiras confirmações trabalhadas de cada empresa são grátis; da seguinte em diante cobra o preço acima. Mudar a cota não reprecifica item já lançado.")}
       {campo("Carência após o fechamento da semana (dias)", "carencia",
              cfg['carencia_dias'], tipo="number", obrigatorio=True,
              dica="Vencida além da carência, a empresa pausa para publicar até quitar.")}
       {csrf(token)}
       <button class="btn" type="submit">Salvar configuração</button>
     </form>
+    <h2>🎁 Teste gratuito por empresa</h2>
+    {''.join(f"""<article class="cartao"><h3>{esc(c['empresa_nome'])}</h3>
+      <p class="meta">teste: {c['usadas']}/{c['cota']} usadas ·
+      restam {c['restantes']} gratuita(s)</p></article>"""
+      for c in (cotas or [])) or '<p class="vazio">Nenhuma empresa cadastrada.</p>'}
     <h2>Faturas por empresa/semana</h2>
     {linhas}"""

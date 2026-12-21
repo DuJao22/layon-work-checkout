@@ -505,13 +505,25 @@ class App:
                   marque presente/ausente de todos e feche para gerar o
                   pagamento.<ul>{itens}</ul></div>"""
             aviso_fatura = ""
+            cfg_cob = self.cfg_cobranca()
+            if cfg_cob["ativa"]:
+                saldo_cota = cobranca.saldo_cota(db, empresa["id"], cfg_cob)
+                if saldo_cota["restantes"] > 0:
+                    aviso_fatura += f"""<div class="flash atencao">
+                      🎁 <strong>Teste gratuito:
+                      {saldo_cota['usadas']}/{saldo_cota['cota']}
+                      confirmações usadas</strong> — restam
+                      {saldo_cota['restantes']} gratuita(s); depois,
+                      {tpl.dinheiro(cfg_cob['preco_centavos'])} por
+                      confirmação trabalhada.
+                      <a href="/empresa/faturas">Ver faturas</a></div>"""
             if not ctx["somente_leitura"]:
                 vencidas = cobranca.empresa_pausada(db, empresa["id"])
                 if vencidas:
                     saldo = sum(f["total_centavos"]
                                 - f["valor_pago_centavos"]
                                 for f in vencidas)
-                    aviso_fatura = f"""<div class="flash erro" role="alert">
+                    aviso_fatura += f"""<div class="flash erro" role="alert">
                       ⛔ <strong>Publicação pausada por fatura vencida</strong>
                       — saldo de {tpl.dinheiro(saldo)}.
                       <a href="/empresa/faturas">Ver faturas e pagar no Pix</a>
@@ -812,7 +824,8 @@ class App:
             return self.pagina(
                 ctx, "Minhas faturas",
                 tpl.pagina_faturas_empresa(
-                    faturas, self.cfg_cobranca(), pausada))
+                    faturas, self.cfg_cobranca(), pausada,
+                    cobranca.saldo_cota(db, empresa["id"])))
         m = re.match(r"^/empresa/faturas/(\d+)(?:/(pix|verificar))?$",
                      caminho)
         if m:
@@ -824,7 +837,8 @@ class App:
                     ctx, "Fatura",
                     tpl.pagina_fatura_detalhe(
                         fatura, self.cfg_cobranca(), token_csrf,
-                        empresa.get("email_cobranca") or ""))
+                        empresa.get("email_cobranca") or "",
+                        cobranca.saldo_cota(db, empresa["id"])))
             if metodo == "POST":
                 self.conferir_csrf(ctx, form)
                 if acao == "pix":
@@ -1282,10 +1296,14 @@ class App:
                 try:
                     preco = int(round(float(preco_txt) * 100))
                     carencia = int(form.get("carencia") or 3)
+                    cota = int(form.get("cota_gratuita")
+                               if form.get("cota_gratuita") not in (None, "")
+                               else cobranca.COTA_GRATUITA_PADRAO)
                 except ValueError:
-                    raise dom.Erro("preço ou carência inválidos")
+                    raise dom.Erro("preço, carência ou cota inválidos")
                 cobranca.salvar_configuracao(
-                    db, form.get("ativa") == "1", preco, carencia)
+                    db, form.get("ativa") == "1", preco, carencia,
+                    cota_gratuita=cota)
                 return self.redirecionar(
                     "/admin/cobranca?aviso=Configuração+salva")
             m = re.match(r"^/admin/cobranca/faturas/(\d+)/paga$", caminho)
@@ -1307,7 +1325,8 @@ class App:
                 tpl.pagina_cobranca_admin(
                     self.cfg_cobranca(),
                     cobranca.resumo_receita(db),
-                    cobranca.faturas_admin(db), token_csrf))
+                    cobranca.faturas_admin(db), token_csrf,
+                    cobranca.cotas_admin(db)))
         m = re.match(r"^/admin/usuarios/(\d+)/historico$", caminho)
         if m and metodo == "GET":
             dados = dom.historico_admin_usuario(db, int(m.group(1)))

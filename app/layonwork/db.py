@@ -424,9 +424,11 @@ SCHEMA = [
     # Prazo de pagamento: filtro do freelancer e vencimentos/atrasos.
     "CREATE INDEX IF NOT EXISTS idx_presencas_pagamento "
     "ON presencas(status, pago_em, diaria_id)",
-    # Cobrança da plataforma (versão com checkout Mercado Pago): fatura
-    # semanal por empresa = R$ 10 por freelancer confirmado que
-    # trabalhou (presença em lista fechada). Saldo = total - pago;
+    # Cobrança da plataforma (versão com checkout Mercado Pago): as
+    # primeiras 10 confirmações trabalhadas de cada empresa são
+    # gratuitas (teste); da 11ª em diante, fatura semanal = R$ 10 por
+    # freelancer confirmado que trabalhou (presença em lista fechada).
+    # Saldo = total - pago;
     # vencida além da carência pausa a publicação de novas diárias.
     """CREATE TABLE IF NOT EXISTS faturas (
         id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -456,6 +458,8 @@ SCHEMA = [
         data TEXT NOT NULL,
         descricao TEXT NOT NULL DEFAULT '',
         valor_centavos INTEGER NOT NULL,
+        preco_centavos INTEGER NOT NULL DEFAULT 0,
+        gratuito INTEGER NOT NULL DEFAULT 0,
         tipo TEXT NOT NULL DEFAULT 'confirmacao'
             CHECK (tipo IN ('confirmacao','ajuste_credito',
                             'ajuste_debito')),
@@ -493,6 +497,8 @@ SCHEMA = [
     "ON itens_fatura(fatura_id, data)",
     "CREATE INDEX IF NOT EXISTS idx_cobrancas_pix_fatura "
     "ON cobrancas_pix(fatura_id, status)",
+    "CREATE INDEX IF NOT EXISTS idx_itens_fatura_gratuito "
+    "ON itens_fatura(gratuito, presenca_id)",
 ]
 
 CATEGORIAS_INICIAIS = [
@@ -533,6 +539,21 @@ def inicializar(db):
     # preenchido na própria página da fatura.
     if "email_cobranca" not in colunas:
         db.execute("ALTER TABLE usuarios ADD COLUMN email_cobranca TEXT")
+    # Migração idempotente (limite gratuito de teste): item de fatura
+    # ganha o preço da época e a marca de gratuito (cota de teste).
+    # Item antigo: gratuito = 0 e preço = valor já faturado.
+    colunas_item = [l["name"] for l in
+                    db.query("PRAGMA table_info(itens_fatura)")]
+    if "preco_centavos" not in colunas_item:
+        db.execute("ALTER TABLE itens_fatura ADD COLUMN "
+                   "preco_centavos INTEGER NOT NULL DEFAULT 0")
+        db.execute("UPDATE itens_fatura SET preco_centavos = "
+                   "valor_centavos WHERE tipo = 'confirmacao'")
+    if "gratuito" not in colunas_item:
+        db.execute("ALTER TABLE itens_fatura ADD COLUMN "
+                   "gratuito INTEGER NOT NULL DEFAULT 0")
+    db.execute("CREATE INDEX IF NOT EXISTS idx_itens_fatura_gratuito "
+               "ON itens_fatura(gratuito, presenca_id)")
     # Um INSERT só (antes eram 9 roundtrips ao Turso a cada subida).
     valores = ",".join("(?) " for _ in CATEGORIAS_INICIAIS).replace(" ", "")
     db.execute(f"INSERT OR IGNORE INTO categorias (nome) VALUES {valores}",
