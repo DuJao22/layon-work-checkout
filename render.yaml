@@ -1,0 +1,37 @@
+# Layon Work — serviço web Python no Render (plano free).
+# As 4 variáveis abaixo são preenchidas pelo admin geral direto no Render
+# (Environment). Nenhum valor secreto vive neste arquivo nem no repo.
+services:
+  - type: web
+    name: layon-work
+    runtime: python
+    plan: free
+    buildCommand: "true"  # sem dependências: só biblioteca padrão do Python
+    startCommand: "python3 app/app.py"
+    healthCheckPath: /api/health
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.7"
+      - key: ADMIN_USUARIO
+        sync: false
+      - key: ADMIN_SENHA
+        sync: false
+      - key: TURSO_URL
+        sync: false
+      - key: TURSO_TOKEN
+        sync: false
+      # Versão com checkout Mercado Pago: SOMENTE o access token.
+      # O admin cola direto no Render (Environment), nunca no chat
+      # nem no repo. Sem ele, o sistema funciona e a página da
+      # fatura avisa "cobrança ainda não ativada".
+      - key: MERCADO_PAGO_ACCESS_TOKEN
+        sync: false
+      # Web Push (PWA): NÃO precisa preencher — o sistema gera o par de
+      # chaves VAPID sozinho e guarda no banco. Estas variáveis são
+      # opcionais, só para quem quiser chave própria (têm prioridade).
+      - key: VAPID_PUBLIC_KEY
+        sync: false
+      - key: VAPID_PRIVATE_KEY
+        sync: false
+      - key: VAPID_SUBJECT
+        sync: false
