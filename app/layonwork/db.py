@@ -216,6 +216,9 @@ SCHEMA = [
         nome TEXT NOT NULL,
         telefone TEXT NOT NULL UNIQUE,
         cpf TEXT,
+        chave_pix TEXT,
+        chave_pix_tipo TEXT,
+        chave_pix_declaracao_em TEXT,
         cidade TEXT NOT NULL DEFAULT '',
         senha_hash TEXT NOT NULL,
         bloqueado INTEGER NOT NULL DEFAULT 0,
@@ -539,6 +542,15 @@ def inicializar(db):
     # preenchido na própria página da fatura.
     if "email_cobranca" not in colunas:
         db.execute("ALTER TABLE usuarios ADD COLUMN email_cobranca TEXT")
+    # Migração idempotente (chave Pix do freelancer): freelancer novo
+    # cadastra a chave (conta no mesmo CPF do cadastro, com declaração);
+    # conta antiga fica NULL e vê aviso no painel — login não quebra e
+    # nenhum dado existente é tocado. A chave só é exibida à empresa
+    # dona da diária após a confirmação (regra no domínio/templates).
+    for coluna_pix in ("chave_pix", "chave_pix_tipo",
+                       "chave_pix_declaracao_em"):
+        if coluna_pix not in colunas:
+            db.execute(f"ALTER TABLE usuarios ADD COLUMN {coluna_pix} TEXT")
     # Migração idempotente (limite gratuito de teste): item de fatura
     # ganha o preço da época e a marca de gratuito (cota de teste).
     # Item antigo: gratuito = 0 e preço = valor já faturado.

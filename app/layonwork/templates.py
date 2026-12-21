@@ -348,6 +348,64 @@ def landing():
 </section>"""
 
 
+ROTULOS_CHAVE_PIX = {"cpf": "CPF", "email": "e-mail",
+                     "telefone": "telefone", "aleatoria": "aleatória"}
+
+
+def campos_chave_pix(chave="", tipo="cpf"):
+    """Tipo + chave + declaração obrigatória (cadastro e perfil).
+
+    O tipo é escolhido porque CPF e telefone têm 11 dígitos: só quem
+    cadastra sabe qual é qual, e a trava "chave CPF = CPF do cadastro"
+    depende disso."""
+    opcoes = "".join(
+        f'<option value="{valor}"{" selected" if valor == tipo else ""}>'
+        f"{rotulo}</option>"
+        for valor, rotulo in (("cpf", "CPF"), ("email", "E-mail"),
+                              ("telefone", "Telefone"),
+                              ("aleatoria", "Chave aleatória")))
+    return f"""
+  <label class="campo"><span>Tipo da chave Pix</span>
+    <select name="chave_pix_tipo">{opcoes}</select></label>
+  {campo("Sua chave Pix", "chave_pix", chave, obrigatorio=True,
+         dica="É nela que a empresa deposita o pagamento da diária. "
+              "A conta tem que estar no mesmo CPF do seu cadastro.",
+         autocomplete="off")}
+  <label class="check"><input type="checkbox" name="declaracao_pix"
+  value="1" required>
+  <span><strong>A conta da chave Pix está no meu CPF</strong> — o mesmo
+  CPF deste cadastro. É nela que vou receber o pagamento das diárias.</span></label>"""
+
+
+def chave_pix_html(chave, tipo=None):
+    """Chave Pix do freelancer confirmado, com botão copiar (empresa).
+
+    Sem chave (conta antiga): aviso claro para a empresa pedir o
+    cadastro, em vez de sumir com a informação."""
+    if not chave:
+        return ('<p class="meta chave-pix-ausente">⚠️ Chave Pix não '
+                'cadastrada — peça para ele cadastrar no perfil para '
+                'você depositar a diária.</p>')
+    rotulo = ROTULOS_CHAVE_PIX.get(tipo or "", "")
+    rotulo = f" ({rotulo})" if rotulo else ""
+    return f"""<p class="chave-pix">🔑 <span>Chave Pix{rotulo}:
+      <code>{esc(chave)}</code></span>
+      <button class="btn btn-mini btn-claro" type="button"
+        data-copiar-chave="{esc(chave)}">Copiar chave</button></p>"""
+
+
+def aviso_chave_pix(usuario):
+    """Aviso forte no painel do freelancer antigo sem chave Pix."""
+    if not usuario or usuario.get("tipo") != "freelancer" \
+            or usuario.get("chave_pix"):
+        return ""
+    return """<div class="flash erro" role="alert">
+      🔑 <strong>Cadastre sua chave Pix</strong> — sem ela a empresa não
+      tem onde depositar o pagamento da sua diária. A conta precisa
+      estar no mesmo CPF do seu cadastro.
+      <a href="/perfil#chave-pix"><strong>Cadastrar agora</strong></a></div>"""
+
+
 def form_cadastro(tipo, valores=None):
     v = valores or {}
     aba_emp = ' class="ativo"' if tipo == "empresa" else ""
@@ -371,6 +429,8 @@ def form_cadastro(tipo, valores=None):
          inputmode="numeric", placeholder="000.000.000-00", maxlength="14",
          **{"data-mascara": "cpf", "autocomplete": "off"})}
   {campo("Cidade", "cidade", v.get("cidade", ""), obrigatorio=True)}
+  {campos_chave_pix(v.get("chave_pix", ""), v.get("chave_pix_tipo", "cpf"))
+   if tipo == "freelancer" else ""}
   {_seletor_imagem("Logo da empresa (opcional)" if tipo == "empresa"
                    else "Foto de perfil (opcional)",
                    "Pode deixar para depois — o cadastro não trava sem imagem. "
@@ -380,8 +440,9 @@ def form_cadastro(tipo, valores=None):
   <label class="check"><input type="checkbox" name="consentimento" value="1" required>
   <span>Autorizo o uso dos meus dados para operar a plataforma, incluindo o CPF
   para identificação e prevenção de contas duplicadas e fraude. Meu telefone só é
-  mostrado à empresa quando eu clicar EU VOU numa diária dela, e meu CPF nunca é
-  exibido completo (LGPD).</span></label>
+  mostrado à empresa quando eu clicar EU VOU numa diária dela, minha chave Pix
+  só é mostrada à empresa dona da diária depois que ela me confirmar, e meu CPF
+  nunca é exibido completo (LGPD).</span></label>
   <button class="btn btn-grande" type="submit">Criar conta e entrar</button>
   <p class="centro">Já tem conta? <a href="/login">Entrar</a></p>
 </form>"""
@@ -689,6 +750,8 @@ def pagina_presenca(estado, token):
               c.get('freelancer_reputacao_qtd'))} ·
           {esc(c['freelancer_telefone'])} · {esc(c['freelancer_cidade'])}</p>
           <p>{badge_pagamento(c.get("pagamento")) if fechada else ""}</p>
+          {chave_pix_html(c.get("freelancer_chave_pix"),
+                          c.get("freelancer_chave_pix_tipo"))}
           <div class="presenca-acoes">{botoes}{pagamento}</div>
         </article>"""
     if not estado["abriu"]:
@@ -772,6 +835,8 @@ def pagina_financeiro_empresa(financeiro):
           <p class="meta">{esc(p['funcao'])} · {data_br(p['data'])} ·
           pagamento {rotulo_prazo(p.get("prazo_pagamento_dias"))}</p>
           <p>{badge_pagamento(p.get("pagamento"))}</p>
+          {chave_pix_html(p.get("freelancer_chave_pix"),
+                          p.get("freelancer_chave_pix_tipo"))}
           <a class="btn btn-claro btn-mini"
              href="/empresa/diarias/{p['diaria_id']}/presenca">Pagar / ver lista</a>
         </article>"""
@@ -1018,6 +1083,9 @@ def pagina_historico_empresa(historico, link_freelancer="/empresa/historico/free
               <p class="meta">{esc(item['funcao'])} · {hora(item['inicio'])}–{hora(item['fim'])} ·
               {dinheiro(item['valor_centavos'])}</p>
               <p>{prazo_pagamento_html(item)} {badge_pagamento(item.get('pagamento'))}</p>
+              {chave_pix_html(item.get("freelancer_chave_pix"),
+                              item.get("freelancer_chave_pix_tipo"))
+               if item['presenca_status'] == 'presente' else ""}
               {_avaliacoes_historico(item, "Você avaliou", "Ele avaliou você")}
             </article>"""
         dias_html += f"""<section class="historico-dia">
@@ -1123,6 +1191,8 @@ def pagina_historico_freelancer_na_empresa(dados):
     <h1>{foto} {esc(f['nome'])}</h1>
     <p class="meta">{esc(f['cidade'])} · {reputacao(media, qtd)} ·
     histórico só nas suas diárias</p>
+    {chave_pix_html(f.get("chave_pix"), f.get("chave_pix_tipo"))
+     if f.get("chave_pix") else ""}
     <section class="numeros">
       <div ><strong>{t['diarias']}</strong><span>diárias com você</span></div>
       <div ><strong>{t['presencas']}</strong><span>presenças</span></div>
@@ -1139,7 +1209,9 @@ def pagina_historico_admin(dados):
     cabecalho = f"""<p><a href="/admin">← Administração</a></p>
     <h1>Histórico de {esc(u['nome'])}</h1>
     <p class="meta">{esc(u['tipo'])} · {esc(u['cidade'])} · desde
-    {data_br(u['criado_em'])}{' · bloqueado' if u['bloqueado'] else ''}</p>"""
+    {data_br(u['criado_em'])}{' · bloqueado' if u['bloqueado'] else ''}</p>
+    {chave_pix_html(u.get("chave_pix"), u.get("chave_pix_tipo"))
+     if u["tipo"] == "freelancer" else ""}"""
     if u["tipo"] == "empresa":
         return cabecalho + pagina_historico_empresa(
             dados["historico"],

@@ -359,10 +359,14 @@ class App:
             imagem = self.imagem_enviada(ctx, form)
             if imagem is not None:
                 dom.validar_imagem(imagem)  # erro claro antes de criar a conta
-            usuario = dom.cadastrar(db, form.get("tipo", ""), form.get("nome", ""),
-                                    form.get("telefone", ""), form.get("cpf", ""),
-                                    form.get("cidade", ""),
-                                    form.get("senha", ""), form.get("consentimento"))
+            usuario = dom.cadastrar(
+                db, form.get("tipo", ""), form.get("nome", ""),
+                form.get("telefone", ""), form.get("cpf", ""),
+                form.get("cidade", ""), form.get("senha", ""),
+                form.get("consentimento"),
+                chave_pix=form.get("chave_pix", ""),
+                chave_pix_tipo=form.get("chave_pix_tipo", ""),
+                declaracao_pix=form.get("declaracao_pix"))
             if imagem is not None:
                 dom.salvar_imagem(db, usuario, imagem)
             token = dom.criar_sessao(db, usuario["id"], usuario["tipo"])
@@ -425,7 +429,7 @@ class App:
 
         # freelancer
         if caminho in ("/freelancer", "/diarias", "/minhas-diarias", "/perfil",
-                       "/historico",
+                       "/historico", "/perfil/chave-pix",
                        "/perfil/foto", "/perfil/foto/remover") \
                 or re.match(r"^/diarias/\d+/(eu-vou|desistir|avaliar|recebimento)$", caminho):
             self.exigir(ctx, "freelancer")
@@ -565,7 +569,7 @@ class App:
                 for d in dia["diarias"]:
                     faltam = max(d["vagas"] - len(d["confirmados"]), 0)
 
-                    def pessoa(p, rotulo):
+                    def pessoa(p, rotulo, mostrar_pix=False):
                         wa = tpl.whatsapp_url(p["freelancer_telefone"])
                         contato = esc(p["freelancer_telefone"])
                         if wa:
@@ -586,7 +590,11 @@ class App:
                               p.get('freelancer_reputacao_qtd'))} ·
                           {contato} · {rotulo} {tpl.dt_br(
                               p['atualizado_em'] if rotulo == 'confirmado em'
-                              else p['criado_em'])}</p></article>"""
+                              else p['criado_em'])}</p>
+                          {tpl.chave_pix_html(
+                              p.get("freelancer_chave_pix"),
+                              p.get("freelancer_chave_pix_tipo"))
+                           if mostrar_pix else ""}</article>"""
 
                     corpo += f"""
                     <h3>{esc(d['funcao'])} · {tpl.hora(d['inicio'])}–{tpl.hora(d['termino'])}
@@ -596,7 +604,8 @@ class App:
                     faltam {faltam} vaga(s) ·
                     <a href="/empresa/diarias/{d['id']}#quem-vai">abrir diária</a></p>
                     <h4>✅ Confirmados — vão trabalhar ({len(d['confirmados'])})</h4>
-                    {''.join(pessoa(p, 'confirmado em') for p in d['confirmados'])
+                    {''.join(pessoa(p, 'confirmado em', mostrar_pix=True)
+                             for p in d['confirmados'])
                      or '<p class="vazio">Ninguém confirmado ainda.</p>'}
                     <h4>🙋 Pediram pra ir — aguardando você ({len(d['pedidos'])})</h4>
                     {''.join(pessoa(p, 'pediu em') for p in d['pedidos'])
@@ -694,6 +703,9 @@ class App:
                       <p class="meta">{tpl.reputacao(i.get('freelancer_reputacao_media'), i.get('freelancer_reputacao_qtd'))}{historico_presenca} ·
                       {contato} · {esc(i['freelancer_cidade'])} · {quando}</p>
                       <p><span class="badge {'ok' if i['status'] == 'confirmado' else 'destaque' if i['status'] == 'interessado' else 'neutro'}">{rotulos.get(i['status'], i['status'])}</span></p>
+                      {tpl.chave_pix_html(i.get("freelancer_chave_pix"),
+                                          i.get("freelancer_chave_pix_tipo"))
+                       if i['status'] == 'confirmado' else ""}
                       {botoes}{avaliar}</article>"""
                     chave = i["status"] if i["status"] in grupos else "outros"
                     grupos[chave].append(cartao)
@@ -1004,6 +1016,7 @@ class App:
                 freelancer.get("imagem_em"),
                 classe="avatar avatar-grande")}
             Olá, {esc(freelancer['nome'].split()[0])}</h1>
+            {tpl.aviso_chave_pix(freelancer)}
             {tpl.aviso_bloqueio_falta(resumo)}
             <div class="numeros">
               <div><strong>{len(disponiveis)}</strong><span>diárias abertas pra você</span></div>
@@ -1210,6 +1223,7 @@ class App:
             corpo = f"""
             <h1>Meu perfil</h1>
             <p>{tpl.reputacao(freelancer.get('reputacao_media'), freelancer.get('reputacao_qtd'))}</p>
+            {tpl.aviso_chave_pix(freelancer)}
             {tpl.aviso_bloqueio_falta(resumo)}
             <h2>Presença e faltas</h2>
             {tpl.resumo_presenca_html(resumo)}
@@ -1230,10 +1244,30 @@ class App:
               CPF: {esc(dom.mascarar_cpf(freelancer.get('cpf')))}</p>
               <button class="btn" type="submit">Salvar</button>
             </form>
+            <form method="post" action="/perfil/chave-pix" id="chave-pix"
+                  class="cartao form">
+              {tpl.csrf(token_csrf)}
+              <h2>🔑 Minha chave Pix</h2>
+              <p class="meta">É nela que a empresa deposita o pagamento
+              da diária, depois de confirmar você. A conta precisa
+              estar no mesmo CPF do seu cadastro.</p>
+              {tpl.campos_chave_pix(freelancer.get("chave_pix") or "",
+                                    freelancer.get("chave_pix_tipo")
+                                    or "cpf")}
+              <button class="btn" type="submit">Salvar chave Pix</button>
+            </form>
             {tpl.bloco_notificacoes_telefone()}
             <h2>Avaliações recebidas</h2>
             {tpl.lista_avaliacoes(dom.avaliacoes_recebidas(db, freelancer["id"]))}"""
             return self.pagina(ctx, "Perfil", corpo)
+        if caminho == "/perfil/chave-pix" and metodo == "POST":
+            self.conferir_csrf(ctx, form)
+            dom.atualizar_chave_pix(
+                db, freelancer, form.get("chave_pix", ""),
+                form.get("chave_pix_tipo", ""),
+                form.get("declaracao_pix"))
+            return self.redirecionar(
+                "/perfil?aviso=Chave+Pix+salva#chave-pix")
         if caminho == "/perfil/foto" and metodo == "POST":
             self.conferir_csrf(ctx, form)
             imagem = self.imagem_enviada(ctx, form)

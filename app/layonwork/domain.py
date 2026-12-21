@@ -90,6 +90,126 @@ def mascarar_cpf(cpf):
     return f"{digitos[:3]}.***.***-{digitos[9:]}"
 
 
+# --------------------------------------------------------- chave Pix
+# O freelancer cadastra a chave Pix dele para a empresa pagar a diária
+# direto na conta dele. Regra do João: a conta que recebe tem que ser
+# do mesmo CPF do cadastro — o freelancer declara isso ao salvar e,
+# se a chave for do tipo CPF, ela precisa ser o próprio CPF cadastrado.
+# Tipos aceitos: CPF, e-mail, telefone e aleatória (UUID). O tipo é
+# escolhido no formulário porque CPF e telefone têm o mesmo tamanho
+# (11 dígitos) e só quem cadastra sabe qual é qual.
+
+TIPOS_CHAVE_PIX = ("cpf", "email", "telefone", "aleatoria")
+ROTULOS_CHAVE_PIX = {"cpf": "CPF", "email": "e-mail",
+                     "telefone": "telefone", "aleatoria": "aleatória"}
+_RE_EMAIL_PIX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$")
+_RE_UUID_PIX = re.compile(
+    r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-"
+    r"[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
+
+
+def _detectar_tipo_chave_pix(texto):
+    """Tipo provável quando o formulário não informa (uso interno/teste)."""
+    if "@" in texto:
+        return "email"
+    if _RE_UUID_PIX.match(texto):
+        return "aleatoria"
+    if texto.startswith("+"):
+        return "telefone"
+    digitos = re.sub(r"\D", "", texto)
+    if len(digitos) == 11 and cpf_valido(digitos):
+        return "cpf"
+    if len(digitos) in (10, 11, 12, 13):
+        return "telefone"
+    return None
+
+
+def validar_chave_pix(chave, cpf_cadastro, tipo=None):
+    """Valida e normaliza a chave Pix. Retorna (chave_normalizada, tipo).
+
+    - CPF: precisa ser CPF válido E igual ao CPF do cadastro.
+    - E-mail: formato de e-mail, guardado em minúsculas.
+    - Telefone: DDD + número (com ou sem +55), guardado como
+      +55DDDnumero, que é o formato que o banco aceita ao colar.
+    - Aleatória: UUID, guardado em minúsculas.
+    """
+    texto = (chave or "").strip()
+    if not texto:
+        raise Erro("informe sua chave Pix — é nela que a empresa deposita "
+                   "o pagamento da diária")
+    tipo = (tipo or "").strip().lower() or _detectar_tipo_chave_pix(texto)
+    if tipo not in TIPOS_CHAVE_PIX:
+        raise Erro("chave Pix inválida — use CPF, e-mail, telefone ou "
+                   "chave aleatória")
+    if tipo == "cpf":
+        digitos = normalizar_cpf(texto)
+        if not cpf_valido(digitos):
+            raise Erro("chave Pix CPF inválida — confira os números")
+        if not normalizar_cpf(cpf_cadastro):
+            raise Erro("sua conta antiga não tem CPF cadastrado — use "
+                       "chave Pix de e-mail, telefone ou aleatória")
+        if digitos != normalizar_cpf(cpf_cadastro):
+            raise Erro("a chave Pix CPF precisa ser o mesmo CPF do seu "
+                       "cadastro — a conta que recebe a diária tem que "
+                       "estar no seu CPF")
+        return digitos, "cpf"
+    if tipo == "email":
+        email = texto.lower()
+        if len(email) > 77 or not _RE_EMAIL_PIX.match(email):
+            raise Erro("chave Pix e-mail inválida — confira o e-mail")
+        return email, "email"
+    if tipo == "aleatoria":
+        if not _RE_UUID_PIX.match(texto):
+            raise Erro("chave Pix aleatória inválida — ela tem o formato "
+                       "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx")
+        return texto.lower(), "aleatoria"
+    # telefone
+    digitos = re.sub(r"\D", "", texto)
+    if digitos.startswith("55") and len(digitos) in (12, 13):
+        digitos = digitos[2:]
+    if len(digitos) not in (10, 11) or len(set(digitos)) == 1:
+        raise Erro("chave Pix telefone inválida — use DDD + número")
+    ddd = int(digitos[:2])
+    if ddd < 11 or digitos[2] == "0":
+        raise Erro("chave Pix telefone inválida — confira o DDD e o número")
+    if len(digitos) == 11 and digitos[2] != "9":
+        raise Erro("chave Pix telefone inválida — celular tem 9 depois "
+                   "do DDD")
+    if len(digitos) == 10 and digitos[2] not in "2345":
+        raise Erro("chave Pix telefone inválida — confira o número")
+    return "+55" + digitos, "telefone"
+
+
+def _declaracao_pix_ok(declaracao):
+    return declaracao in (1, True, "1", "on", "sim", "true")
+
+
+def _exigir_chave_pix(chave, tipo, declaracao, cpf_cadastro):
+    """Chave + declaração obrigatórias. Retorna (chave, tipo) validados."""
+    normalizada, tipo_ok = validar_chave_pix(chave, cpf_cadastro, tipo)
+    if not _declaracao_pix_ok(declaracao):
+        raise Erro("confirme a declaração: a conta da chave Pix precisa "
+                   "estar no mesmo CPF do seu cadastro")
+    return normalizada, tipo_ok
+
+
+def atualizar_chave_pix(db, freelancer, chave, tipo=None, declaracao=False):
+    """Freelancer cadastra/troca a própria chave Pix (perfil).
+
+    Declaração obrigatória a cada salvamento. Auditoria registra só o
+    tipo da chave — nunca o valor (chave CPF é o próprio CPF)."""
+    if not freelancer or freelancer.get("tipo") != "freelancer":
+        raise Erro("só freelancer cadastra chave Pix")
+    normalizada, tipo_ok = _exigir_chave_pix(
+        chave, tipo, declaracao, freelancer.get("cpf"))
+    db.execute(
+        "UPDATE usuarios SET chave_pix = ?, chave_pix_tipo = ?, "
+        "chave_pix_declaracao_em = ? WHERE id = ?",
+        (normalizada, tipo_ok, fmt_dt(agora()), freelancer["id"]))
+    auditar(db, freelancer["id"], "chave_pix_atualizada", tipo_ok)
+    return buscar_usuario(db, freelancer["id"])
+
+
 def hash_senha(senha):
     sal = secrets.token_bytes(16)
     dk = hashlib.pbkdf2_hmac("sha256", senha.encode(), sal, 200_000)
@@ -122,7 +242,8 @@ def notificar(db, usuario_id, tipo, titulo, mensagem="", diaria_id=None, chave=N
 
 # ---------------------------------------------------------------- usuários
 
-def cadastrar(db, tipo, nome, telefone, cpf, cidade, senha, consentimento):
+def cadastrar(db, tipo, nome, telefone, cpf, cidade, senha, consentimento,
+              chave_pix=None, chave_pix_tipo=None, declaracao_pix=False):
     if tipo not in ("empresa", "freelancer"):
         raise Erro("tipo de conta inválido")
     nome = (nome or "").strip()
@@ -138,6 +259,14 @@ def cadastrar(db, tipo, nome, telefone, cpf, cidade, senha, consentimento):
         raise Erro("é preciso aceitar o uso dos dados (LGPD) para cadastrar")
     tel = normalizar_telefone(telefone)
     cpf_digitos = normalizar_cpf(cpf)
+    # Freelancer novo cadastra a chave Pix junto (obrigatório): é nela
+    # que a empresa deposita a diária, e a conta tem que ser do mesmo
+    # CPF do cadastro (declaração + trava na chave tipo CPF). Empresa
+    # não cadastra chave — quem recebe a diária é o freelancer.
+    pix, pix_tipo = None, None
+    if tipo == "freelancer":
+        pix, pix_tipo = _exigir_chave_pix(
+            chave_pix, chave_pix_tipo, declaracao_pix, cpf_digitos)
     if db.query("SELECT id FROM usuarios WHERE telefone = ?", (tel,)):
         raise Erro("já existe conta com esse telefone — faça login")
     if db.query("SELECT id FROM usuarios WHERE cpf = ?", (cpf_digitos,)):
@@ -145,9 +274,11 @@ def cadastrar(db, tipo, nome, telefone, cpf, cidade, senha, consentimento):
         raise Erro("Este CPF já está cadastrado")
     try:
         _, uid = db.execute(
-            "INSERT INTO usuarios (tipo, nome, telefone, cpf, cidade, senha_hash, "
-            "consentimento_lgpd, criado_em) VALUES (?,?,?,?,?,?,1,?)",
-            (tipo, nome, tel, cpf_digitos, (cidade or "").strip(),
+            "INSERT INTO usuarios (tipo, nome, telefone, cpf, chave_pix, "
+            "chave_pix_tipo, chave_pix_declaracao_em, cidade, senha_hash, "
+            "consentimento_lgpd, criado_em) VALUES (?,?,?,?,?,?,?,?,?,1,?)",
+            (tipo, nome, tel, cpf_digitos, pix, pix_tipo,
+             fmt_dt(agora()) if pix else None, (cidade or "").strip(),
              hash_senha(senha), fmt_dt(agora())))
     except Exception as e:
         # Corrida de cadastros simultâneos: o UNIQUE do banco é a última
@@ -894,6 +1025,8 @@ def _confirmados_com_presenca(db, diaria_id):
         "SELECT i.id AS interesse_id, i.freelancer_id, "
         "u.nome AS freelancer_nome, u.telefone AS freelancer_telefone, "
         "u.cidade AS freelancer_cidade, "
+        "u.chave_pix AS freelancer_chave_pix, "
+        "u.chave_pix_tipo AS freelancer_chave_pix_tipo, "
         "(im.usuario_id IS NOT NULL) AS freelancer_tem_foto, "
         "im.atualizado_em AS freelancer_foto_em, "
         "p.id AS presenca_id, p.status AS presenca_status, "
@@ -1229,7 +1362,9 @@ def financeiro_empresa(db, empresa_id, momento=None):
         d["pagamento"] = st
     pendentes = db.query(
         "SELECT p.id AS presenca_id, p.freelancer_id, "
-        "u.nome AS freelancer_nome, p.valor_centavos, "
+        "u.nome AS freelancer_nome, u.chave_pix AS freelancer_chave_pix, "
+        "u.chave_pix_tipo AS freelancer_chave_pix_tipo, "
+        "p.valor_centavos, "
         "d.id AS diaria_id, d.funcao, d.data, d.inicio, d.termino, "
         "d.prazo_pagamento_dias "
         "FROM presencas p JOIN diarias d ON d.id = p.diaria_id "
@@ -1547,6 +1682,10 @@ def interessados_da_diaria(db, empresa_id, diaria_id):
     return db.query(
         "SELECT i.*, u.nome AS freelancer_nome, u.telefone AS freelancer_telefone, "
         "u.cidade AS freelancer_cidade, "
+        "CASE WHEN i.status = 'confirmado' THEN u.chave_pix END "
+        "AS freelancer_chave_pix, "
+        "CASE WHEN i.status = 'confirmado' THEN u.chave_pix_tipo END "
+        "AS freelancer_chave_pix_tipo, "
         "(im.usuario_id IS NOT NULL) AS freelancer_tem_foto, "
         "im.atualizado_em AS freelancer_foto_em, "
         "EXISTS (SELECT 1 FROM prioritarios p WHERE p.empresa_id = ? "
@@ -1594,6 +1733,10 @@ def quem_vai_empresa(db, empresa_id, momento=None):
         "d.vagas, d.cidade, i.id AS interesse_id, i.status, "
         "i.criado_em, i.atualizado_em, i.freelancer_id, "
         "u.nome AS freelancer_nome, u.telefone AS freelancer_telefone, "
+        "CASE WHEN i.status = 'confirmado' THEN u.chave_pix END "
+        "AS freelancer_chave_pix, "
+        "CASE WHEN i.status = 'confirmado' THEN u.chave_pix_tipo END "
+        "AS freelancer_chave_pix_tipo, "
         "(im.usuario_id IS NOT NULL) AS freelancer_tem_foto, "
         "im.atualizado_em AS freelancer_foto_em, "
         "(SELECT MAX(b.fim_em) FROM bloqueios_falta b "
@@ -1627,6 +1770,7 @@ def quem_vai_empresa(db, empresa_id, momento=None):
         pessoa = {k: l[k] for k in (
             "interesse_id", "status", "criado_em", "atualizado_em",
             "freelancer_id", "freelancer_nome", "freelancer_telefone",
+            "freelancer_chave_pix", "freelancer_chave_pix_tipo",
             "freelancer_tem_foto", "freelancer_foto_em",
             "freelancer_bloqueio_ate", "freelancer_reputacao_media",
             "freelancer_reputacao_qtd")}
@@ -2043,7 +2187,8 @@ def historico_empresa(db, empresa_id, periodo_dias=0, busca="",
     itens = db.query(
         "SELECT p.id AS presenca_id, p.status AS presenca_status, "
         "p.valor_centavos, p.pago_em, p.recebimento_confirmado_em AS recebido_em, p.freelancer_id, "
-        "f.nome AS freelancer_nome, "
+        "f.nome AS freelancer_nome, f.chave_pix AS freelancer_chave_pix, "
+        "f.chave_pix_tipo AS freelancer_chave_pix_tipo, "
         "EXISTS (SELECT 1 FROM imagens_perfil m WHERE m.usuario_id = f.id) "
         "AS freelancer_tem_imagem, "
         "(SELECT m.atualizado_em FROM imagens_perfil m WHERE m.usuario_id = f.id) "
@@ -2232,13 +2377,24 @@ def historico_freelancer_na_empresa(db, empresa_id, freelancer_id,
         (empresa_id, freelancer_id))[0]["n"]
     if not relacao:
         raise Erro("freelancer sem histórico nesta empresa")
+    # Chave Pix só se ele já foi confirmado numa diária desta empresa
+    # (mesma trava do Quem vai: pedido aguardando não libera a chave).
     freelancer = db.query(
         "SELECT u.id, u.nome, u.cidade, "
+        "CASE WHEN EXISTS (SELECT 1 FROM interesses i "
+        "  JOIN diarias d ON d.id = i.diaria_id "
+        "  WHERE d.empresa_id = ? AND i.freelancer_id = u.id "
+        "  AND i.status = 'confirmado') THEN u.chave_pix END AS chave_pix, "
+        "CASE WHEN EXISTS (SELECT 1 FROM interesses i "
+        "  JOIN diarias d ON d.id = i.diaria_id "
+        "  WHERE d.empresa_id = ? AND i.freelancer_id = u.id "
+        "  AND i.status = 'confirmado') THEN u.chave_pix_tipo END "
+        "AS chave_pix_tipo, "
         "EXISTS (SELECT 1 FROM imagens_perfil m WHERE m.usuario_id = u.id) "
         "AS tem_imagem, "
         "(SELECT m.atualizado_em FROM imagens_perfil m WHERE m.usuario_id = u.id) "
         "AS imagem_em FROM usuarios u WHERE u.id = ? AND u.tipo = 'freelancer'",
-        (freelancer_id,))
+        (empresa_id, empresa_id, freelancer_id))
     if not freelancer:
         raise Erro("freelancer sem histórico nesta empresa")
     completo = historico_freelancer(db, freelancer_id, momento=momento,
@@ -2266,7 +2422,8 @@ def historico_admin_usuario(db, usuario_id, momento=None):
     """Admin consulta o histórico de qualquer usuário (empresa ou
     freelancer) — mesma visão completa do dono da conta."""
     usuario = db.query(
-        "SELECT id, tipo, nome, cidade, criado_em, bloqueado "
+        "SELECT id, tipo, nome, cidade, criado_em, bloqueado, "
+        "chave_pix, chave_pix_tipo "
         "FROM usuarios WHERE id = ?", (usuario_id,))
     if not usuario:
         raise Erro("usuário não encontrado")
