@@ -48,6 +48,7 @@ tests/
   test_historico.py       histórico por dia, completo, isolamento, admin
   test_quem_vai.py        quem vai: confirmados x pedidos, hoje/amanhã
   test_cobranca_checkout.py fatura semanal, Pix/webhook mockados, pausa
+  test_chave_pix.py       chave Pix do freelancer: cadastro, trava, cópia
 tools/
   gerar_vapid.py          opcional: gera par VAPID próprio p/ variáveis
 render.yaml               serviço web no Render + variáveis de ambiente
@@ -264,6 +265,26 @@ Decisões que importam:
   **hoje e amanhã** (1 consulta). Telefone/foto só para a empresa dona
   após o EU VOU. Não confundir: "quem vai" é antes; a **lista de
   presença (fechamento — foi/não foi)** é depois do início.
+- **Chave Pix do freelancer** (pedido de João em 2026-12-21): o
+  freelancer cadastra a chave Pix dele já no cadastro (**obrigatória**
+  para conta nova) e edita em `/perfil` — é nela que a empresa deposita
+  a diária. A **conta que recebe tem que ser do mesmo CPF do cadastro**:
+  declaração obrigatória ao salvar ("A conta da chave Pix está no meu
+  CPF") e, se a chave for do tipo CPF, ela precisa ser exatamente o CPF
+  cadastrado (divergente é recusada). Tipos aceitos com validação de
+  formato: CPF, e-mail, telefone (guardado como `+55DDDnumero`) e
+  aleatória (UUID); o tipo é escolhido no formulário porque CPF e
+  telefone têm 11 dígitos. Conta antiga sem chave segue logando e vê
+  aviso forte no painel pedindo o cadastro. A empresa vê a chave com
+  **botão Copiar chave** onde paga: Quem vai (só confirmados), lista de
+  presença/fechamento, financeiro (pendentes), histórico da empresa e
+  ficha do freelancer — **só a empresa dona da diária e só depois de
+  confirmar** (quem só pediu pra ir não libera a chave; outra empresa e
+  outros freelancers nunca veem). Admin vê no histórico do usuário.
+  Sem chave cadastrada, a tela da empresa avisa em vez de esconder.
+  Auditoria registra só o tipo, nunca o valor da chave. Colunas novas
+  (`chave_pix`, `chave_pix_tipo`, `chave_pix_declaracao_em`) por
+  migração idempotente, sem tocar dados existentes.
 - **Carregamento rápido**: estáticos minificados e pré-comprimidos em
   memória na subida, URL versionada por hash com cache imutável de 1 ano +
   ETag/304, gzip de HTML/CSS/JS/JSON, keep-alive, preload do CSS, JS com
