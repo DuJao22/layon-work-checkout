@@ -41,29 +41,45 @@ class TransporteMock:
 
     def __call__(self, metodo, url, cabecalhos, corpo):
         self.chamadas.append((metodo, url, cabecalhos, corpo))
-        if metodo == "POST" and url.endswith("/v1/payments"):
+        if metodo == "POST" and url.endswith("/v1/orders"):
             self._seq += 1
-            pid = str(self._seq)
-            self.pagamentos[pid] = {
-                "id": int(pid), "status": "pending",
-                "transaction_amount": corpo["transaction_amount"],
+            oid = f"ORD{self._seq:020d}"
+            pagamento = corpo["transactions"]["payments"][0]
+            self.pagamentos[oid] = {
+                "id": oid, "type": "online",
+                "processing_mode": "automatic",
+                "status": "action_required",
+                "status_detail": "waiting_transfer",
+                "total_amount": corpo["total_amount"],
                 "external_reference": corpo["external_reference"],
+                "transactions": {"payments": [{
+                    "id": f"PAY{self._seq:020d}",
+                    "amount": pagamento["amount"],
+                    "status": "action_required",
+                    "status_detail": "waiting_transfer",
+                    "payment_method": {
+                        "id": "pix", "type": "bank_transfer",
+                        "qr_code": f"000201pix-copia-e-cola-{oid}",
+                        "qr_code_base64": "iVBORw0KGgo=",
+                    }}]},
             }
-            return 201, {
-                "id": int(pid), "status": "pending",
-                "point_of_interaction": {"transaction_data": {
-                    "qr_code": f"000201pix-copia-e-cola-{pid}",
-                    "qr_code_base64": "iVBORw0KGgo=",
-                }}}
-        if metodo == "GET" and "/v1/payments/" in url:
-            pid = url.rsplit("/", 1)[-1]
-            if pid in self.pagamentos:
-                return 200, self.pagamentos[pid]
+            return 201, self.pagamentos[oid]
+        if metodo == "GET" and "/v1/orders/" in url:
+            oid = url.rsplit("/", 1)[-1]
+            if oid in self.pagamentos:
+                return 200, self.pagamentos[oid]
             return 404, {"message": "not found"}
         return 400, {}
 
-    def aprovar(self, pid):
-        self.pagamentos[str(pid)]["status"] = "approved"
+    def aprovar(self, oid):
+        order = self.pagamentos[str(oid)]
+        order["status"] = "processed"
+        order["status_detail"] = "accredited"
+        order["total_paid_amount"] = order["total_amount"]
+        pagamento = order["transactions"]["payments"][0]
+        pagamento["status"] = "processed"
+        pagamento["status_detail"] = "accredited"
+        pagamento["paid_amount"] = pagamento["amount"]
 
 
 def cliente_mock():
@@ -193,17 +209,22 @@ class TestPixMercadoPago(unittest.TestCase):
         self.assertEqual(pix["valor_centavos"], 2000)
         self.assertTrue(pix["qr_code"].startswith("000201pix"))
         metodo, url, cabecalhos, corpo = transporte.chamadas[-1]
-        self.assertEqual(corpo["transaction_amount"], 20.0)
-        self.assertEqual(corpo["payment_method_id"], "pix")
+        self.assertTrue(url.endswith("/v1/orders"))
+        self.assertEqual(corpo["type"], "online")
+        self.assertEqual(corpo["processing_mode"], "automatic")
+        self.assertEqual(corpo["total_amount"], "20.00")
+        pagamento = corpo["transactions"]["payments"][0]
+        self.assertEqual(pagamento["amount"], "20.00")
+        self.assertEqual(pagamento["payment_method"],
+                         {"id": "pix", "type": "bank_transfer"})
+        self.assertEqual(pagamento["expiration_time"], "PT24H")
+        self.assertNotIn("notification_url", corpo)
         self.assertEqual(corpo["external_reference"],
                          f"layonwork-fatura-{fatura['id']}")
         self.assertIn("Buffet Sabor", corpo["description"])
         self.assertIn("2 confirmação", corpo["description"])
         self.assertEqual(corpo["payer"]["email"],
                          "financeiro@buffet.com.br")
-        self.assertEqual(corpo["notification_url"],
-                         "https://layon-work.onrender.com"
-                         "/webhooks/mercado-pago")
         self.assertIn("X-Idempotency-Key", cabecalhos)
         # E-mail fica salvo para a próxima fatura.
         empresa = dom.buscar_usuario(c.db, c.empresa["id"])
@@ -223,7 +244,7 @@ class TestPixMercadoPago(unittest.TestCase):
             c.db, c.empresa["id"], fatura["id"],
             email="financeiro@buffet.com.br", cliente=cliente)
         # Webhook antes da aprovação: não baixa.
-        corpo = {"type": "payment", "data": {"id": pix["mp_payment_id"]}}
+        corpo = {"type": "order", "data": {"id": pix["mp_payment_id"]}}
         self.assertFalse(cobranca.processar_webhook(
             c.db, corpo, cliente=cliente))
         self.assertEqual(cobranca.buscar_fatura(c.db, fatura["id"])
@@ -458,7 +479,7 @@ class TestFluxoHTTPCheckout(unittest.TestCase):
         self.transporte.aprovar(pix["mp_payment_id"])
         status, _, corpo, _ = self.pedir(
             "POST", "/webhooks/mercado-pago",
-            json_corpo={"type": "payment",
+            json_corpo={"type": "order",
                         "data": {"id": pix["mp_payment_id"]}})
         self.assertEqual(status, 200)
         self.assertEqual(json.loads(corpo), {"ok": True})
@@ -541,7 +562,7 @@ class TestCotaGratuita(unittest.TestCase):
             email="financeiro@buffet.com.br", cliente=cliente)
         self.assertEqual(pix["valor_centavos"], 1000)
         corpo = transporte.chamadas[-1][3]
-        self.assertEqual(corpo["transaction_amount"], 10.0)
+        self.assertEqual(corpo["total_amount"], "10.00")
         self.assertIn("1 confirmação(ões) cobrada(s)",
                       corpo["description"])
         # Idempotência: sincronizar de novo não consome cota de novo.
