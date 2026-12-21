@@ -1,4 +1,5 @@
-"""Checkout Mercado Pago (versão com cobrança): fatura semanal de
+"""Checkout Mercado Pago (versão com cobrança): 10 confirmações de
+teste gratuitas por empresa e, da 11ª em diante, fatura semanal de
 R$ 10 por confirmação trabalhada, Pix dentro do sistema, webhook com
 conferência na API, pausa por atraso e ajustes de correção.
 
@@ -76,7 +77,8 @@ class Cenario:
         self.db = LocalDB(":memory:")
         inicializar(self.db)
         # A cobrança nasce desligada; o cenário liga como o admin faria.
-        cobranca.salvar_configuracao(self.db, True, 1000, 3)
+        cobranca.salvar_configuracao(self.db, True, 1000, 3,
+                                     cota_gratuita=0)
         self.agora = dom.agora()
         self.empresa = dom.cadastrar(
             self.db, "empresa", "Buffet Sabor", "31999990001", CPFS[0],
@@ -151,11 +153,13 @@ class TestFaturaSemanal(unittest.TestCase):
 
     def test_desligada_nao_gera_e_religar_nao_e_retroativo(self):
         c = Cenario()
-        cobranca.salvar_configuracao(c.db, False, 1000, 3)
+        cobranca.salvar_configuracao(c.db, False, 1000, 3,
+                                     cota_gratuita=0)
         c.diaria_fechada([(c.freelancers[0], "presente")], dias_atras=1)
         self.assertEqual(
             cobranca.faturas_da_empresa(c.db, c.empresa["id"]), [])
-        cobranca.salvar_configuracao(c.db, True, 1000, 3)
+        cobranca.salvar_configuracao(c.db, True, 1000, 3,
+                                     cota_gratuita=0)
         # Presença do período desligado não entra (sem retroativo).
         self.assertEqual(
             cobranca.faturas_da_empresa(c.db, c.empresa["id"]), [])
@@ -165,7 +169,8 @@ class TestFaturaSemanal(unittest.TestCase):
     def test_preco_novo_vale_so_para_item_novo(self):
         c = Cenario()
         c.diaria_fechada([(c.freelancers[0], "presente")])
-        cobranca.salvar_configuracao(c.db, True, 1500, 3)
+        cobranca.salvar_configuracao(c.db, True, 1500, 3,
+                                     cota_gratuita=0)
         c.diaria_fechada([(c.freelancers[1], "presente")])
         fatura = c.fatura_unica()
         self.assertEqual(fatura["total_centavos"], 1000 + 1500)
@@ -348,7 +353,8 @@ class TestFluxoHTTPCheckout(unittest.TestCase):
         cls.app = App(db=LocalDB(":memory:"), configurado=False)
         cls.cliente_mp, cls.transporte = cliente_mock()
         cls.app.mp_cliente = cls.cliente_mp
-        cobranca.salvar_configuracao(cls.app.db, True, 1000, 3)
+        cobranca.salvar_configuracao(cls.app.db, True, 1000, 3,
+                                     cota_gratuita=0)
         cls.servidor = ThreadingHTTPServer(("127.0.0.1", 0),
                                            criar_handler(cls.app))
         cls.porta = cls.servidor.server_address[1]
@@ -423,6 +429,7 @@ class TestFluxoHTTPCheckout(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("Minhas faturas", html)
         self.assertIn("R$ 10,00", html)
+        self.assertIn("Teste gratuito", html)
         status, _, html, _ = self.pedir(
             "GET", f"/empresa/faturas/{fatura['id']}", cookie=cookie)
         self.assertIn("Extrato", html)
@@ -475,10 +482,175 @@ class TestFluxoHTTPCheckout(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("faturado", html)
         self.assertIn("Buffet HTTP", html)
+        self.assertIn("Teste gratuito por empresa", html)
+        self.assertIn("Confirmações gratuitas de teste", html)
         self.assertNotIn("token-de-teste", html)
         status, _, html, _ = self.pedir("GET", "/admin",
                                         cookie=cookie_admin)
         self.assertIn("Receita da plataforma", html)
+
+
+class TestCotaGratuita(unittest.TestCase):
+    """Limite gratuito de teste: 10 confirmações por empresa; da 11ª
+    em diante, R$ 10 por pessoa confirmada que trabalhou."""
+
+    def cenario_cota(self, cota=10):
+        c = Cenario()
+        cobranca.salvar_configuracao(c.db, True, 1000, 3,
+                                     cota_gratuita=cota)
+        return c
+
+    def trabalhar(self, c, n):
+        """n presenças presentes, em diárias de até 3 freelancers."""
+        dids = []
+        while n > 0:
+            lote = c.freelancers[:min(n, 3)]
+            dids.append(c.diaria_fechada(
+                [(f, "presente") for f in lote]))
+            n -= len(lote)
+        return dids
+
+    def test_padrao_dez_gratuitas_e_decima_primeira_cobra(self):
+        # Padrão do sistema, sem configuração gravada: cota 10.
+        db = LocalDB(":memory:")
+        inicializar(db)
+        self.assertEqual(cobranca.configuracao(db)["cota_gratuita"], 10)
+        c = self.cenario_cota()
+        self.trabalhar(c, 11)
+        fatura = c.fatura_unica()
+        self.assertEqual(fatura["qtd_itens"], 11)
+        self.assertEqual(fatura["qtd_gratuitas"], 10)
+        self.assertEqual(fatura["qtd_cobradas"], 1)
+        self.assertEqual(fatura["total_centavos"], 1000)  # só a 11ª
+        self.assertEqual(fatura["saldo_centavos"], 1000)
+        detalhe = cobranca.detalhe_fatura(c.db, c.empresa["id"],
+                                          fatura["id"])
+        valores = [i["valor_centavos"] for i in detalhe["itens"]]
+        self.assertEqual(valores, [0] * 10 + [1000])
+        self.assertIn("teste gratuito (1/10)",
+                      detalhe["itens"][0]["descricao"])
+        self.assertIn("teste gratuito (10/10)",
+                      detalhe["itens"][9]["descricao"])
+        saldo = cobranca.saldo_cota(c.db, c.empresa["id"])
+        self.assertEqual(saldo, {"cota": 10, "usadas": 10,
+                                 "restantes": 0})
+        # Pix da fatura mista cobra só o excedente (1 × R$ 10).
+        cliente, transporte = cliente_mock()
+        pix = cobranca.gerar_pix_fatura(
+            c.db, c.empresa["id"], fatura["id"],
+            email="financeiro@buffet.com.br", cliente=cliente)
+        self.assertEqual(pix["valor_centavos"], 1000)
+        corpo = transporte.chamadas[-1][3]
+        self.assertEqual(corpo["transaction_amount"], 10.0)
+        self.assertIn("1 confirmação(ões) cobrada(s)",
+                      corpo["description"])
+        # Idempotência: sincronizar de novo não consome cota de novo.
+        cobranca.sincronizar_empresa(c.db, c.empresa["id"])
+        self.assertEqual(c.fatura_unica()["total_centavos"], 1000)
+        self.assertEqual(
+            cobranca.saldo_cota(c.db, c.empresa["id"])["usadas"], 10)
+
+    def test_semana_so_gratuita_fatura_zero_sem_pix(self):
+        c = self.cenario_cota()
+        self.trabalhar(c, 3)
+        fatura = c.fatura_unica()
+        self.assertEqual(fatura["total_centavos"], 0)
+        self.assertEqual(fatura["saldo_centavos"], 0)
+        self.assertEqual(fatura["estado"], "sem_saldo")
+        self.assertEqual(fatura["qtd_gratuitas"], 3)
+        saldo = cobranca.saldo_cota(c.db, c.empresa["id"])
+        self.assertEqual((saldo["usadas"], saldo["restantes"]), (3, 7))
+        cliente, _ = cliente_mock()
+        with self.assertRaises(dom.Erro) as ctx:
+            cobranca.gerar_pix_fatura(
+                c.db, c.empresa["id"], fatura["id"],
+                email="financeiro@buffet.com.br", cliente=cliente)
+        self.assertIn("não tem saldo", str(ctx.exception))
+        with self.assertRaises(dom.Erro):
+            cobranca.marcar_fatura_paga_admin(c.db, fatura["id"])
+        # Não pausa publicação: nada vencido.
+        self.assertEqual(cobranca.empresa_pausada(c.db, c.empresa["id"]),
+                         [])
+
+    def test_correcao_libera_cota_sem_reprecificar_cobrada(self):
+        c = self.cenario_cota()
+        dids = self.trabalhar(c, 11)
+        presenca = c.db.query(
+            "SELECT * FROM presencas WHERE diaria_id = ? ORDER BY id",
+            (dids[0],))[0]
+        # 1ª (gratuita) vira ausente: a 11ª NÃO vira gratuita
+        # retroativamente, mas a vaga da cota libera p/ a próxima.
+        dom.corrigir_presenca_admin(c.db, presenca["id"], "ausente")
+        fatura = c.fatura_unica()
+        self.assertEqual(fatura["total_centavos"], 1000)
+        self.assertEqual(fatura["qtd_gratuitas"], 9)
+        saldo = cobranca.saldo_cota(c.db, c.empresa["id"])
+        self.assertEqual((saldo["usadas"], saldo["restantes"]), (9, 1))
+        self.trabalhar(c, 1)   # consome a vaga liberada: R$ 0
+        fatura = c.fatura_unica()
+        self.assertEqual(fatura["total_centavos"], 1000)
+        self.assertEqual(fatura["qtd_gratuitas"], 10)
+        self.assertEqual(
+            cobranca.saldo_cota(c.db, c.empresa["id"])["restantes"], 0)
+        self.trabalhar(c, 1)   # cota cheia de novo: cobra
+        self.assertEqual(c.fatura_unica()["total_centavos"], 2000)
+
+    def test_correcao_gratuita_em_fatura_paga_nao_gera_credito(self):
+        c = self.cenario_cota()
+        dids = self.trabalhar(c, 11)
+        fatura = c.fatura_unica()
+        cobranca.marcar_fatura_paga_admin(c.db, fatura["id"])
+        presenca = c.db.query(
+            "SELECT * FROM presencas WHERE diaria_id = ? ORDER BY id",
+            (dids[0],))[0]
+        dom.corrigir_presenca_admin(c.db, presenca["id"], "ausente")
+        # Sem crédito de R$ 0 e sem mexer no que foi pago; cota libera.
+        creditos = [i for f in cobranca.faturas_da_empresa(
+                        c.db, c.empresa["id"])
+                    for i in cobranca.itens_da_fatura(c.db, f["id"])
+                    if i["tipo"].startswith("ajuste")]
+        self.assertEqual(creditos, [])
+        self.assertEqual(
+            cobranca.saldo_cota(c.db, c.empresa["id"])["usadas"], 9)
+        # Volta a presente: consome a cota de novo, sem débito novo.
+        dom.corrigir_presenca_admin(c.db, presenca["id"], "presente")
+        self.assertEqual(
+            cobranca.saldo_cota(c.db, c.empresa["id"])["usadas"], 10)
+        resumo = cobranca.resumo_receita(c.db)
+        self.assertEqual((resumo["faturado"], resumo["recebido"],
+                          resumo["em_aberto"]), (1000, 1000, 0))
+
+    def test_admin_muda_cota_vale_para_itens_novos(self):
+        c = self.cenario_cota()
+        self.trabalhar(c, 11)
+        self.assertEqual(c.fatura_unica()["total_centavos"], 1000)
+        # Aumenta para 12: próximas 2 gratuitas; a 11ª já cobrada
+        # continua cobrada (sem crédito retroativo).
+        cobranca.salvar_configuracao(c.db, True, 1000, 3,
+                                     cota_gratuita=12)
+        saldo = cobranca.saldo_cota(c.db, c.empresa["id"])
+        self.assertEqual((saldo["usadas"], saldo["restantes"]), (10, 2))
+        self.trabalhar(c, 3)
+        fatura = c.fatura_unica()
+        self.assertEqual(fatura["qtd_gratuitas"], 12)
+        self.assertEqual(fatura["total_centavos"], 2000)  # 11ª + 14ª
+        # Diminui abaixo do já usado: nada reprecifica, só não há
+        # mais gratuita daqui para frente.
+        cobranca.salvar_configuracao(c.db, True, 1000, 3,
+                                     cota_gratuita=5)
+        self.assertEqual(
+            cobranca.saldo_cota(c.db, c.empresa["id"])["restantes"], 0)
+        self.trabalhar(c, 1)
+        fatura = c.fatura_unica()
+        self.assertEqual(fatura["qtd_gratuitas"], 12)
+        self.assertEqual(fatura["total_centavos"], 3000)
+        # Admin enxerga a cota usada por empresa.
+        cotas = cobranca.cotas_admin(c.db)
+        self.assertEqual(cotas[0]["empresa_nome"], "Buffet Sabor")
+        self.assertEqual(cotas[0]["usadas"], 12)
+        with self.assertRaises(dom.Erro):
+            cobranca.salvar_configuracao(c.db, True, 1000, 3,
+                                         cota_gratuita=-1)
 
 
 if __name__ == "__main__":
