@@ -915,25 +915,33 @@ def garantir_sem_bloqueio_falta(db, freelancer_id, momento=None):
 def resumo_faltas(db, freelancer_id, momento=None):
     """Histórico de presença do freelancer em listas fechadas."""
     momento = momento or agora()
-    linha = db.query(
-        "SELECT "
-        "(SELECT COUNT(*) FROM presencas p "
-        "  JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
-        "  WHERE p.freelancer_id = ? AND l.status = 'fechada' "
-        "    AND p.status = 'presente') AS presencas, "
-        "(SELECT COUNT(*) FROM presencas p "
-        "  JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
-        "  WHERE p.freelancer_id = ? AND l.status = 'fechada' "
-        "    AND p.status = 'ausente') AS faltas_total, "
-        "(SELECT COUNT(*) FROM presencas p "
-        "  JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
-        "  WHERE p.freelancer_id = ? AND l.status = 'fechada' "
-        "    AND p.status = 'ausente' AND p.bloqueio_id IS NULL) "
-        "  AS faltas_ciclo, "
-        "(SELECT COUNT(*) FROM bloqueios_falta WHERE freelancer_id = ?) "
-        "  AS bloqueios_total",
-        (freelancer_id, freelancer_id, freelancer_id, freelancer_id))[0]
-    bloqueio = bloqueio_vigente(db, freelancer_id, momento)
+    # Contadores + bloqueio vigente são independentes: um roundtrip só
+    # (consultas em lote) em vez de dois sequenciais ao Turso.
+    contadores, bloqueios = db.consultas([
+        ("SELECT "
+         "(SELECT COUNT(*) FROM presencas p "
+         "  JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
+         "  WHERE p.freelancer_id = ? AND l.status = 'fechada' "
+         "    AND p.status = 'presente') AS presencas, "
+         "(SELECT COUNT(*) FROM presencas p "
+         "  JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
+         "  WHERE p.freelancer_id = ? AND l.status = 'fechada' "
+         "    AND p.status = 'ausente') AS faltas_total, "
+         "(SELECT COUNT(*) FROM presencas p "
+         "  JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
+         "  WHERE p.freelancer_id = ? AND l.status = 'fechada' "
+         "    AND p.status = 'ausente' AND p.bloqueio_id IS NULL) "
+         "  AS faltas_ciclo, "
+         "(SELECT COUNT(*) FROM bloqueios_falta WHERE freelancer_id = ?) "
+         "  AS bloqueios_total",
+         (freelancer_id, freelancer_id, freelancer_id, freelancer_id)),
+        ("SELECT * FROM bloqueios_falta WHERE freelancer_id = ? "
+         "AND desbloqueado_em IS NULL AND inicio_em <= ? AND fim_em > ? "
+         "ORDER BY fim_em DESC LIMIT 1",
+         (freelancer_id, fmt_dt(momento), fmt_dt(momento))),
+    ])
+    linha = contadores[0]
+    bloqueio = bloqueios[0] if bloqueios else None
     proximo_ciclo = linha["bloqueios_total"] + 1
     total_marcado = linha["presencas"] + linha["faltas_total"]
     return {

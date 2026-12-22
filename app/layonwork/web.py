@@ -528,7 +528,8 @@ class App:
                       confirmação trabalhada.
                       <a href="/empresa/faturas">Ver faturas</a></div>"""
             if not ctx["somente_leitura"]:
-                vencidas = cobranca.empresa_pausada(db, empresa["id"])
+                vencidas = cobranca.empresa_pausada(
+                    db, empresa["id"], cfg=cfg_cob)
                 if vencidas:
                     saldo = sum(f["total_centavos"]
                                 - f["valor_pago_centavos"]
@@ -837,13 +838,17 @@ class App:
         # vê esta cobrança.
         if caminho == "/empresa/faturas" and metodo == "GET":
             faturas = cobranca.faturas_da_empresa(db, empresa["id"])
-            pausada = bool(cobranca.empresa_pausada(db, empresa["id"])) \
+            # Config lida uma vez só nesta requisição (antes: 3 leituras
+            # da mesma config — pausada, página e saldo da cota).
+            cfg_cob = self.cfg_cobranca()
+            pausada = bool(cobranca.empresa_pausada(
+                db, empresa["id"], cfg=cfg_cob)) \
                 if not ctx["somente_leitura"] else False
             return self.pagina(
                 ctx, "Minhas faturas",
                 tpl.pagina_faturas_empresa(
-                    faturas, self.cfg_cobranca(), pausada,
-                    cobranca.saldo_cota(db, empresa["id"])))
+                    faturas, cfg_cob, pausada,
+                    cobranca.saldo_cota(db, empresa["id"], cfg_cob)))
         m = re.match(r"^/empresa/faturas/(\d+)(?:/(pix|verificar))?$",
                      caminho)
         if m:
@@ -851,12 +856,13 @@ class App:
             if metodo == "GET" and not acao:
                 fatura = cobranca.detalhe_fatura(db, empresa["id"],
                                                  fatura_id)
+                cfg_cob = self.cfg_cobranca()
                 return self.pagina(
                     ctx, "Fatura",
                     tpl.pagina_fatura_detalhe(
-                        fatura, self.cfg_cobranca(), token_csrf,
+                        fatura, cfg_cob, token_csrf,
                         empresa.get("email_cobranca") or "",
-                        cobranca.saldo_cota(db, empresa["id"])))
+                        cobranca.saldo_cota(db, empresa["id"], cfg_cob)))
             if metodo == "POST":
                 self.conferir_csrf(ctx, form)
                 if acao == "pix":

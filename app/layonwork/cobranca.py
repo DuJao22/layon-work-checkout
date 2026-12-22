@@ -539,10 +539,16 @@ def faturas_vencidas(db, empresa_id, momento=None):
         "ORDER BY vencimento, id", (empresa_id, hoje))
 
 
-def empresa_pausada(db, empresa_id, momento=None):
-    """Fatura vencida além da carência e não liberada pelo admin."""
+def empresa_pausada(db, empresa_id, momento=None, cfg=None):
+    """Fatura vencida além da carência e não liberada pelo admin.
+
+    `cfg` opcional: quem já leu a configuração nesta requisição passa
+    adiante e evita reler a mesma config do banco (roundtrip a menos,
+    mesmo retrato). Sem cfg, lê na hora — nada é cacheado entre
+    requisições, saldo/fatura continuam sempre frescos do banco.
+    """
     momento = momento or dom.agora()
-    if not configuracao(db)["ativa"]:
+    if not (cfg or configuracao(db))["ativa"]:
         return []
     sincronizar_empresa(db, empresa_id, momento)
     vencidas = faturas_vencidas(db, empresa_id, momento)

@@ -10,6 +10,7 @@ import base64
 import http.client
 import json
 import os
+import queue
 import sqlite3
 import threading
 import time
@@ -97,11 +98,15 @@ def _turso_value(cell):
 class TursoDB:
     """Cliente mínimo da API HTTP do Turso/libSQL (pipeline Hrana v2).
 
-    Conexão HTTPS reaproveitada (keep-alive) por thread: antes cada
-    consulta abria TCP+TLS novo e pagava o handshake inteiro — era o
-    maior custo de cada clique (health com 1 consulta ~1,1s em
-    produção). Conexão ociosa há mais de _OCIOSO_MAX_SEG é reciclada
-    antes do uso (o servidor/LB fecha keep-alive parado). Se uma
+    Pool GLOBAL de conexões HTTPS keep-alive, compartilhado entre
+    threads: o servidor é ThreadingHTTPServer (uma thread nova por
+    requisição), então guardar a conexão em threading.local() — como
+    na primeira tentativa — nunca reaproveitava entre cliques e cada
+    requisição pagava TCP+TLS novo (health ~1,0–1,5s em produção).
+    Aqui cada consulta faz checkout de uma conexão do pool e devolve
+    no fim; até _MAX_CONEXOES vivas, conexão ociosa há mais de
+    _OCIOSO_MAX_SEG é reciclada antes do uso (o servidor/LB fecha
+    keep-alive parado) e conexão que falha é descartada. Se uma
     conexão reaproveitada cair, leitura (SELECT/PRAGMA) tenta 1 vez em
     conexão nova; escrita NÃO repete — repetir poderia duplicar um
     INSERT que o servidor já processou.
@@ -109,6 +114,11 @@ class TursoDB:
 
     nome = "turso"
     _OCIOSO_MAX_SEG = 25
+    _MAX_CONEXOES = 4
+    # Espera máxima por uma conexão livre antes de abrir uma temporária
+    # fora do pool (rajada acima do teto não trava o clique; a
+    # temporária fecha ao devolver, o pool continua com até 4).
+    _ESPERA_POOL_SEG = 10
 
     def __init__(self, url, token):
         # Validação de formato antes de qualquer uso: valor trocado/inválido
@@ -116,40 +126,78 @@ class TursoDB:
         self.base = validar_turso_url(url)
         self.token = _validar_turso_token(token)
         self._host = urlparse(self.base).hostname
-        self._local = threading.local()
+        self._livres = queue.LifoQueue()  # (conexao, ultimo_uso)
+        self._pool_lock = threading.Lock()
+        self._pool_total = 0  # conexões do pool vivas (livres + em uso)
 
     def _nova_conexao(self):
         return http.client.HTTPSConnection(self._host, timeout=20)
 
-    def _conexao(self):
-        conn = getattr(self._local, "conn", None)
-        ultimo = getattr(self._local, "ultimo_uso", 0)
-        if conn is not None and time.monotonic() - ultimo > self._OCIOSO_MAX_SEG:
-            try:
-                conn.close()
-            except Exception:
-                pass
-            conn = None
-        if conn is None:
-            conn = self._nova_conexao()
-            self._local.conn = conn
-            self._local.reaproveitada = False
-        else:
-            self._local.reaproveitada = True
-        return conn
+    @staticmethod
+    def _fechar(conn):
+        try:
+            conn.close()
+        except Exception:
+            pass
 
-    def _descartar_conexao(self):
-        conn = getattr(self._local, "conn", None)
-        self._local.conn = None
-        if conn is not None:
+    def _checkout(self):
+        """Retorna (conexao, reaproveitada, do_pool)."""
+        while True:
             try:
-                conn.close()
-            except Exception:
-                pass
+                conn, ultimo_uso = self._livres.get_nowait()
+            except queue.Empty:
+                break
+            if time.monotonic() - ultimo_uso <= self._OCIOSO_MAX_SEG:
+                return conn, True, True
+            # Ociosa demais: o outro lado provavelmente já fechou.
+            self._fechar(conn)
+            with self._pool_lock:
+                self._pool_total -= 1
+        with self._pool_lock:
+            if self._pool_total < self._MAX_CONEXOES:
+                self._pool_total += 1
+                return self._nova_conexao(), False, True
+        try:
+            conn, ultimo_uso = self._livres.get(
+                timeout=self._ESPERA_POOL_SEG)
+        except queue.Empty:
+            return self._nova_conexao(), False, False
+        if time.monotonic() - ultimo_uso > self._OCIOSO_MAX_SEG:
+            self._fechar(conn)
+            with self._pool_lock:
+                self._pool_total -= 1
+            return self._checkout()
+        return conn, True, True
+
+    def _checkin(self, conn, do_pool, reutilizavel):
+        if reutilizavel and do_pool:
+            self._livres.put((conn, time.monotonic()))
+            return
+        self._fechar(conn)
+        if do_pool:
+            with self._pool_lock:
+                self._pool_total -= 1
+
+    def _purgar_ociosas(self):
+        """Fecha as conexões paradas no pool.
+
+        Quando uma reaproveitada cai, as outras paradas provavelmente
+        caíram junto (mesmo fechamento do servidor/LB); purgar garante
+        que o retry de leitura use conexão nova de verdade, não outra
+        morta do pool.
+        """
+        while True:
+            try:
+                conn, _ = self._livres.get_nowait()
+            except queue.Empty:
+                return
+            self._fechar(conn)
+            with self._pool_lock:
+                self._pool_total -= 1
 
     def _post_pipeline(self, body):
-        """POST /v2/pipeline na conexão da thread. Retorna (status, bytes)."""
-        conn = self._conexao()
+        """POST /v2/pipeline numa conexão do pool. Retorna (status, bytes)."""
+        conn, reaproveitada, do_pool = self._checkout()
         try:
             conn.request("POST", "/v2/pipeline", body=body, headers={
                 "Authorization": "Bearer " + self.token,
@@ -158,11 +206,11 @@ class TursoDB:
             resp = conn.getresponse()
             dados = resp.read()
         except Exception:
-            self._descartar_conexao()
+            self._checkin(conn, do_pool, reutilizavel=False)
+            if reaproveitada:
+                self._purgar_ociosas()
             raise
-        self._local.ultimo_uso = time.monotonic()
-        if resp.will_close:
-            self._descartar_conexao()
+        self._checkin(conn, do_pool, reutilizavel=not resp.will_close)
         return resp.status, dados
 
     @staticmethod
@@ -215,11 +263,27 @@ class TursoDB:
                 results.append(item["response"]["result"])
         return results
 
-    def query(self, sql, params=()):
-        result = self._pipeline([(sql, params)])[0]
+    @staticmethod
+    def _linhas(result):
         cols = [c["name"] for c in result.get("cols", [])]
         return [dict(zip(cols, [_turso_value(c) for c in row]))
                 for row in result.get("rows", [])]
+
+    def query(self, sql, params=()):
+        return self._linhas(self._pipeline([(sql, params)])[0])
+
+    def consultas(self, statements):
+        """Várias leituras independentes numa requisição só ao Turso.
+
+        O pipeline Hrana executa a lista em ordem e devolve um
+        resultado por statement: N consultas viram 1 roundtrip em vez
+        de N sequenciais. Só para leituras independentes entre si
+        (o retry único de leitura continua valendo para o lote todo).
+        Retorna lista de listas de linhas, na ordem pedida.
+        """
+        if not statements:
+            return []
+        return [self._linhas(r) for r in self._pipeline(list(statements))]
 
     def execute(self, sql, params=()):
         """Retorna (linhas_afetadas, ultimo_id)."""
@@ -246,6 +310,13 @@ class LocalDB:
         with self._lock:
             cur = self._conn.execute(sql, tuple(params))
             return [dict(r) for r in cur.fetchall()]
+
+    def consultas(self, statements):
+        """Mesma interface do TursoDB (lote de leituras independentes)."""
+        with self._lock:
+            return [[dict(r) for r in
+                     self._conn.execute(sql, tuple(params)).fetchall()]
+                    for sql, params in statements]
 
     def execute(self, sql, params=()):
         with self._lock:
