@@ -406,6 +406,12 @@ crédito registrado em fatura paga. Admin em `/admin/cobranca`:
 liga/desliga, preço, cota gratuita, carência, teste usado por empresa,
 faturas por empresa/semana e receita
 (faturado/recebido/em aberto/atrasado, também na dashboard).
+**Isenção por empresa** (só admin geral, em `/admin/cobranca`): empresa
+isenta não gera cobrança — confirmação trabalhada entra no extrato a
+R$ 0 como "isento", sem consumir a cota de teste, fatura R$ 0 sem Pix
+e sem pausa por fatura vencida enquanto isenta; retirar vale só para
+itens novos, sem retroativo. A empresa vê a isenção no próprio
+extrato; nada disso aparece em página pública/de vendas.
 
 Fora por enquanto (etapas 2–3 do plano): confirmação automática,
 recorrências, agenda, lista de espera, presença por QR Code,
