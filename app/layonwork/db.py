@@ -7,12 +7,12 @@ Dois motores, mesma interface e mesmo SQL (SQLite):
 Nenhum segredo vive no código: tudo vem de variáveis de ambiente.
 """
 import base64
+import http.client
 import json
 import os
 import sqlite3
 import threading
-import urllib.error
-import urllib.request
+import time
 from urllib.parse import urlparse
 
 
@@ -95,15 +95,80 @@ def _turso_value(cell):
 
 
 class TursoDB:
-    """Cliente mínimo da API HTTP do Turso/libSQL (pipeline Hrana v2)."""
+    """Cliente mínimo da API HTTP do Turso/libSQL (pipeline Hrana v2).
+
+    Conexão HTTPS reaproveitada (keep-alive) por thread: antes cada
+    consulta abria TCP+TLS novo e pagava o handshake inteiro — era o
+    maior custo de cada clique (health com 1 consulta ~1,1s em
+    produção). Conexão ociosa há mais de _OCIOSO_MAX_SEG é reciclada
+    antes do uso (o servidor/LB fecha keep-alive parado). Se uma
+    conexão reaproveitada cair, leitura (SELECT/PRAGMA) tenta 1 vez em
+    conexão nova; escrita NÃO repete — repetir poderia duplicar um
+    INSERT que o servidor já processou.
+    """
 
     nome = "turso"
+    _OCIOSO_MAX_SEG = 25
 
     def __init__(self, url, token):
         # Validação de formato antes de qualquer uso: valor trocado/inválido
         # falha aqui, com mensagem genérica que não contém o valor recebido.
         self.base = validar_turso_url(url)
         self.token = _validar_turso_token(token)
+        self._host = urlparse(self.base).hostname
+        self._local = threading.local()
+
+    def _nova_conexao(self):
+        return http.client.HTTPSConnection(self._host, timeout=20)
+
+    def _conexao(self):
+        conn = getattr(self._local, "conn", None)
+        ultimo = getattr(self._local, "ultimo_uso", 0)
+        if conn is not None and time.monotonic() - ultimo > self._OCIOSO_MAX_SEG:
+            try:
+                conn.close()
+            except Exception:
+                pass
+            conn = None
+        if conn is None:
+            conn = self._nova_conexao()
+            self._local.conn = conn
+            self._local.reaproveitada = False
+        else:
+            self._local.reaproveitada = True
+        return conn
+
+    def _descartar_conexao(self):
+        conn = getattr(self._local, "conn", None)
+        self._local.conn = None
+        if conn is not None:
+            try:
+                conn.close()
+            except Exception:
+                pass
+
+    def _post_pipeline(self, body):
+        """POST /v2/pipeline na conexão da thread. Retorna (status, bytes)."""
+        conn = self._conexao()
+        try:
+            conn.request("POST", "/v2/pipeline", body=body, headers={
+                "Authorization": "Bearer " + self.token,
+                "Content-Type": "application/json",
+                "Connection": "keep-alive"})
+            resp = conn.getresponse()
+            dados = resp.read()
+        except Exception:
+            self._descartar_conexao()
+            raise
+        self._local.ultimo_uso = time.monotonic()
+        if resp.will_close:
+            self._descartar_conexao()
+        return resp.status, dados
+
+    @staticmethod
+    def _somente_leitura(statements):
+        return all(sql.lstrip().upper().startswith(("SELECT", "PRAGMA"))
+                   for sql, _ in statements)
 
     def _pipeline(self, statements):
         reqs = [
@@ -113,22 +178,30 @@ class TursoDB:
         ]
         reqs.append({"type": "close"})
         body = json.dumps({"requests": reqs}).encode()
-        req = urllib.request.Request(
-            self.base + "/v2/pipeline", data=body, method="POST",
-            headers={"Authorization": "Bearer " + self.token,
-                     "Content-Type": "application/json"})
         try:
-            with urllib.request.urlopen(req, timeout=20) as resp:
-                data = json.loads(resp.read().decode())
-        except urllib.error.HTTPError as e:
-            # Só o código HTTP: a exceção original carrega a URL e nunca
-            # pode ir para log/página (from None corta a cadeia).
-            raise DBError(
-                f"falha ao falar com o Turso (HTTP {e.code}) — "
-                "confira as variáveis de ambiente") from None
+            status, bruto = self._post_pipeline(body)
         except Exception:
-            # Rede, timeout ou JSON inválido: mensagem genérica, sem ecoar
-            # URL, token ou qualquer detalhe da exceção original.
+            # Conexão reaproveitada que o servidor já tinha fechado:
+            # leitura pode repetir em conexão nova sem risco. Escrita
+            # nunca repete (poderia duplicar o que já foi processado).
+            if not self._somente_leitura(statements):
+                raise DBError(
+                    "falha ao falar com o Turso — confira as variáveis "
+                    "de ambiente e tente de novo") from None
+            try:
+                status, bruto = self._post_pipeline(body)
+            except Exception:
+                raise DBError(
+                    "falha ao falar com o Turso — confira as variáveis "
+                    "de ambiente e tente de novo") from None
+        if status >= 400:
+            # Só o código HTTP, nunca URL/token (from None corta a cadeia).
+            raise DBError(
+                f"falha ao falar com o Turso (HTTP {status}) — "
+                "confira as variáveis de ambiente") from None
+        try:
+            data = json.loads(bruto.decode())
+        except Exception:
             raise DBError(
                 "falha ao falar com o Turso — confira as variáveis "
                 "de ambiente e tente de novo") from None

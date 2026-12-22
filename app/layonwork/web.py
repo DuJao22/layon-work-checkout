@@ -304,25 +304,31 @@ class App:
         m = re.match(r"^/midia/(logo|foto)/(\d+)$", caminho)
         if m and metodo == "GET":
             tipo_midia, dono_id = m.group(1), int(m.group(2))
-            dono = dom.buscar_usuario(db, dono_id)
+            # Uma consulta só (dono + metadados), sem baixar o BLOB:
+            # revalidação 304 não traz a foto inteira do Turso.
+            meta = dom.buscar_imagem_meta(db, dono_id)
             esperado = "empresa" if tipo_midia == "logo" else "freelancer"
-            if not dono or dono["tipo"] != esperado:
+            if not meta or meta["dono_tipo"] != esperado \
+                    or not meta["imagem_mime"]:
                 return 404, "text/plain", b"nao encontrado", []
             if tipo_midia == "foto":
                 quem = "admin" if ctx["papel"] == "admin" else ctx["usuario"]
                 if not dom.pode_ver_foto(db, quem, dono_id):
                     # 404 (não 403): não confirma nem que a foto existe.
                     return 404, "text/plain", b"nao encontrado", []
-            imagem = dom.buscar_imagem(db, dono_id)
-            if not imagem:
-                return 404, "text/plain", b"nao encontrado", []
-            mime, dados, atualizado = imagem
-            etag = '"' + hashlib.sha256(dados).hexdigest()[:24] + '"'
+            mime = meta["imagem_mime"]
+            etag = '"' + hashlib.sha256(
+                f"{dono_id}:{meta['imagem_em']}:{meta['imagem_bytes']}"
+                .encode()).hexdigest()[:24] + '"'
             cache = ("public" if tipo_midia == "logo" else "private") \
                 + ", max-age=86400"
             if ctx["cabecalhos"].get("if-none-match") == etag:
                 return 304, mime, b"", [("ETag", etag),
                                         ("Cache-Control", cache)]
+            imagem = dom.buscar_imagem(db, dono_id)
+            if not imagem:
+                return 404, "text/plain", b"nao encontrado", []
+            mime, dados, atualizado = imagem
             return 200, mime, dados, [("ETag", etag),
                                       ("Cache-Control", cache),
                                       ("X-Content-Type-Options", "nosniff")]

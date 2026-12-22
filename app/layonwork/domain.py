@@ -384,6 +384,22 @@ def buscar_imagem(db, usuario_id):
     return linha["mime"], bytes(linha["dados"]), linha["atualizado_em"]
 
 
+def buscar_imagem_meta(db, usuario_id):
+    """Dono + metadados da imagem em UMA consulta, sem baixar o BLOB.
+
+    Serve ao /midia: validar tipo do dono e responder 304 (ETag) sem
+    trazer a foto inteira do Turso a cada revalidação do navegador.
+    Retorna dict ou None (usuário inexistente); imagem_mime None =
+    usuário sem imagem.
+    """
+    linhas = db.query(
+        "SELECT u.tipo AS dono_tipo, i.mime AS imagem_mime, "
+        "i.atualizado_em AS imagem_em, length(i.dados) AS imagem_bytes "
+        "FROM usuarios u LEFT JOIN imagens_perfil i "
+        "ON i.usuario_id = u.id WHERE u.id = ?", (usuario_id,))
+    return linhas[0] if linhas else None
+
+
 def pode_ver_foto(db, quem, freelancer_id):
     """Foto do freelancer: ele mesmo, o admin, ou a empresa dona de uma
     diária em que ele demonstrou interesse (mesma regra do telefone)."""
