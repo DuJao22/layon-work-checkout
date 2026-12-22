@@ -1495,6 +1495,7 @@ def pagina_faturas_empresa(faturas, cfg, pausada, saldo=None):
           <h3>{_semana_rotulo(f)} {badge_fatura(f)}</h3>
           <p class="meta">{f['qtd_itens']} confirmação(ões) trabalhada(s)
           ({f.get('qtd_gratuitas', 0)} de teste gratuito ·
+          {f.get('qtd_isentas', 0)} isenta(s) ·
           {f.get('qtd_cobradas', 0)} cobrada(s))
           · total {dinheiro(f['total_centavos'])}
           {'· saldo <strong>' + dinheiro(f['saldo_centavos']) + '</strong>'
@@ -1509,6 +1510,12 @@ def pagina_faturas_empresa(faturas, cfg, pausada, saldo=None):
                           'na fatura da semana.</p>')
     saldo = saldo or {"cota": cfg.get("cota_gratuita", 0), "usadas": 0,
                       "restantes": cfg.get("cota_gratuita", 0)}
+    if saldo.get("isenta"):
+        aviso += ('<div class="flash ok">✅ <strong>Sua empresa está '
+                  'isenta da taxa da plataforma.</strong> As '
+                  'confirmações trabalhadas entram no extrato a '
+                  'R$ 0 como "isento", sem gerar fatura a pagar e sem '
+                  'usar o teste gratuito.</div>')
     return f"""<h1>🧾 Minhas faturas</h1>
     {aviso}
     <p class="meta">🎁 <strong>Teste gratuito: as primeiras
@@ -1533,15 +1540,15 @@ def pagina_fatura_detalhe(fatura, cfg, token, email_cobranca="",
     for i in fatura["itens"]:
         itens += f"""<article class="cartao">
           <p><strong>{data_br(i['data'])}</strong> · {esc(i['descricao'])}
-          <span class="meta">· {'R$ 0,00 (teste gratuito)' if i.get('gratuito') else dinheiro(i['valor_centavos'])}</span></p>
+          <span class="meta">· {'R$ 0,00 (isento)' if i.get('isento') else 'R$ 0,00 (teste gratuito)' if i.get('gratuito') else dinheiro(i['valor_centavos'])}</span></p>
         </article>"""
     itens = itens or '<p class="vazio">Nenhum item nesta fatura.</p>'
     pagamento = ""
     if fatura["saldo_centavos"] <= 0 and fatura["estado"] != "paga":
         pagamento = ('<div class="flash ok">🎁 Nada a pagar nesta '
-                     'fatura: as confirmações dela estão dentro do '
-                     'teste gratuito (ou cobertas por crédito). '
-                     'Nenhum Pix é gerado.</div>')
+                     'fatura: as confirmações dela estão isentas, '
+                     'dentro do teste gratuito ou cobertas por '
+                     'crédito. Nenhum Pix é gerado.</div>')
     if fatura["estado"] == "paga":
         forma = {"mercado_pago": "Pix (Mercado Pago)",
                  "manual": "baixa manual da administração",
@@ -1602,6 +1609,7 @@ def pagina_fatura_detalhe(fatura, cfg, token, email_cobranca="",
     <div class="numeros">
       <div><strong>{dinheiro(fatura['total_centavos'])}</strong>
       <span>total ({fatura.get('qtd_gratuitas', 0)} de teste gratuito ·
+      {fatura.get('qtd_isentas', 0)} isenta(s) ·
       {fatura.get('qtd_cobradas', 0)} cobrada(s))</span></div>
       {f"<div><strong>{saldo['usadas']}/{saldo['cota']}</strong><span>teste gratuito usado · restam {saldo['restantes']}</span></div>" if saldo else ''}
       <div><strong>{dinheiro(max(fatura['saldo_centavos'], 0))}</strong>
@@ -1639,6 +1647,7 @@ def pagina_cobranca_admin(cfg, resumo, faturas, token, cotas=None):
           <h3>{esc(f['empresa_nome'])} {badge_fatura(f)}</h3>
           <p class="meta">{_semana_rotulo(f)} · {f['qtd_itens']}
           confirmação(ões) ({f.get('qtd_gratuitas', 0)} de teste ·
+          {f.get('qtd_isentas', 0)} isenta(s) ·
           {f.get('qtd_cobradas', 0)} cobrada(s))
           · total {dinheiro(f['total_centavos'])}
           · saldo {dinheiro(max(f['saldo_centavos'], 0))}
@@ -1681,10 +1690,25 @@ def pagina_cobranca_admin(cfg, resumo, faturas, token, cotas=None):
       {csrf(token)}
       <button class="btn" type="submit">Salvar configuração</button>
     </form>
-    <h2>🎁 Teste gratuito por empresa</h2>
-    {''.join(f"""<article class="cartao"><h3>{esc(c['empresa_nome'])}</h3>
+    <h2>🎁 Teste gratuito e isenção por empresa</h2>
+    <p class="meta">Empresa <strong>isenta</strong> não gera cobrança:
+    confirmação trabalhada entra a R$ 0 como "isento", sem usar o
+    teste gratuito e sem pausar por fatura vencida. Retirar a isenção
+    vale só para itens novos. Isso é decisão interna — não aparece em
+    página pública/de vendas; a empresa vê no próprio extrato.</p>
+    {''.join(f"""<article class="cartao"><h3>{esc(c['empresa_nome'])}
+      {'<span class="badge ok">ISENTA</span>' if c.get('isenta_cobranca') else ''}</h3>
       <p class="meta">teste: {c['usadas']}/{c['cota']} usadas ·
-      restam {c['restantes']} gratuita(s)</p></article>"""
+      restam {c['restantes']} gratuita(s)
+      {f"· isenta desde {dt_br(c['isenta_cobranca_em'])}" if c.get('isenta_cobranca') and c.get('isenta_cobranca_em') else ''}</p>
+      <form method="post" class="inline"
+        action="/admin/cobranca/empresas/{c['empresa_id']}/isencao"
+        onsubmit="return confirm('{'Retirar a isenção desta empresa? Vale só para confirmações novas.' if c.get('isenta_cobranca') else 'Isentar esta empresa da taxa da plataforma?'}')">
+        {csrf(token)}
+        <input type="hidden" name="isenta" value="{'0' if c.get('isenta_cobranca') else '1'}">
+        <button class="btn btn-mini {'btn-perigo' if c.get('isenta_cobranca') else 'btn-claro'}" type="submit">
+        {'Retirar isenção' if c.get('isenta_cobranca') else 'Isentar empresa'}</button>
+      </form></article>"""
       for c in (cotas or [])) or '<p class="vazio">Nenhuma empresa cadastrada.</p>'}
     <h2>Faturas por empresa/semana</h2>
     {linhas}"""

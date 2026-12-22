@@ -35,6 +35,14 @@ Modelo (decisão de João):
   direto no Render). Sem token, o sistema funciona normal e a página
   da fatura avisa "cobrança ainda não ativada". O token nunca é
   logado, nunca aparece em erro, página ou auditoria.
+- ISENÇÃO por empresa (decisão do admin geral, 2026-12-22): empresa
+  marcada isenta não gera cobrança — confirmação trabalhada entra no
+  extrato a R$ 0 como "isento", SEM consumir a cota de teste (a
+  isenção tem prioridade sobre a cota), fatura semanal R$ 0 sem Pix e
+  nunca pausa por fatura vencida enquanto isenta. Retirar a isenção
+  vale só para itens novos: item isento já lançado fica R$ 0, sem
+  retroativo. A empresa vê a isenção no próprio extrato; nada disso
+  aparece em página pública/de vendas.
 - Correção de presença pelo admin ajusta fatura aberta; em fatura já
   paga, gera crédito/ajuste registrado na fatura atual — nunca
   cobrança duplicada silenciosa. Pagamento parcial (valor mudou depois
@@ -180,12 +188,67 @@ def _cota_usada(db, empresa_id):
     return int(linha["n"] or 0)
 
 
+def empresa_isenta(db, empresa_id):
+    """Empresa marcada isenta da taxa pelo admin geral?"""
+    linhas = db.query(
+        "SELECT isenta_cobranca FROM usuarios WHERE id = ? "
+        "AND tipo = 'empresa'", (empresa_id,))
+    return bool(linhas and linhas[0]["isenta_cobranca"])
+
+
+def definir_isencao_admin(db, empresa_id, isenta, momento=None):
+    """Admin geral marca/desmarca a isenção da taxa de uma empresa.
+
+    Vale só para itens novos: item já lançado (isento ou cobrado)
+    nunca é reprecificado — retirar a isenção não cobra retroativo e
+    isentar não apaga fatura já gerada. Auditoria registra quem
+    (admin) e quando; a empresa é avisada no sistema (transparência
+    pra ela; nada em página pública/de vendas).
+    """
+    momento = momento or dom.agora()
+    linhas = db.query(
+        "SELECT id, nome, isenta_cobranca FROM usuarios WHERE id = ? "
+        "AND tipo = 'empresa'", (empresa_id,))
+    if not linhas:
+        raise Erro("empresa não encontrada")
+    empresa = linhas[0]
+    isenta = bool(isenta)
+    if bool(empresa["isenta_cobranca"]) == isenta:
+        return empresa  # já estava assim: nada muda, sem ruído
+    db.execute(
+        "UPDATE usuarios SET isenta_cobranca = ?, isenta_cobranca_em = ? "
+        "WHERE id = ?",
+        (1 if isenta else 0, dom.fmt_dt(momento), empresa_id))
+    dom.auditar(db, "admin",
+                "cobranca_isencao_definida" if isenta
+                else "cobranca_isencao_removida",
+                f"empresa={empresa_id} isenta={int(isenta)}")
+    if isenta:
+        dom.notificar(
+            db, empresa_id, "isencao_cobranca",
+            "Sua empresa está isenta da taxa da plataforma",
+            "A administração marcou sua empresa como isenta: as "
+            "confirmações trabalhadas entram no extrato a R$ 0 como "
+            "'isento', sem gerar fatura a pagar.")
+    else:
+        dom.notificar(
+            db, empresa_id, "isencao_cobranca",
+            "Isenção da taxa encerrada",
+            "Sua empresa não está mais isenta da taxa da plataforma. "
+            "Vale só para confirmações novas: o que já foi lançado "
+            "como isento continua R$ 0.")
+    return dict(empresa, isenta_cobranca=1 if isenta else 0)
+
+
 def saldo_cota(db, empresa_id, cfg=None):
-    """Saldo do teste gratuito da empresa: cota, usadas e restantes."""
+    """Saldo do teste gratuito da empresa: cota, usadas e restantes.
+    Inclui a isenção (a empresa vê no extrato; item isento não
+    consome cota)."""
     cfg = cfg or configuracao(db)
     usadas = _cota_usada(db, empresa_id)
     return {"cota": cfg["cota_gratuita"], "usadas": usadas,
-            "restantes": max(cfg["cota_gratuita"] - usadas, 0)}
+            "restantes": max(cfg["cota_gratuita"] - usadas, 0),
+            "isenta": empresa_isenta(db, empresa_id)}
 
 
 def cotas_admin(db, cfg=None, limite=100):
@@ -193,6 +256,7 @@ def cotas_admin(db, cfg=None, limite=100):
     cfg = cfg or configuracao(db)
     linhas = db.query(
         "SELECT u.id AS empresa_id, u.nome AS empresa_nome, "
+        "u.isenta_cobranca, u.isenta_cobranca_em, "
         "COUNT(i.id) AS usadas FROM usuarios u "
         "LEFT JOIN faturas f ON f.empresa_id = u.id "
         "AND f.status != 'cancelada' "
@@ -200,7 +264,8 @@ def cotas_admin(db, cfg=None, limite=100):
         "AND i.tipo = 'confirmacao' AND i.gratuito = 1 "
         "AND EXISTS (SELECT 1 FROM presencas p WHERE p.id = i.presenca_id "
         "AND p.status = 'presente') "
-        "WHERE u.tipo = 'empresa' GROUP BY u.id, u.nome "
+        "WHERE u.tipo = 'empresa' "
+        "GROUP BY u.id, u.nome, u.isenta_cobranca, u.isenta_cobranca_em "
         "ORDER BY usadas DESC, u.nome LIMIT ?", (limite,))
     return [dict(l, usadas=int(l["usadas"] or 0), cota=cfg["cota_gratuita"],
                  restantes=max(cfg["cota_gratuita"]
@@ -241,7 +306,7 @@ def _fatura_aberta(db, empresa_id, semana_inicio, semana_fim, cfg, momento):
 def buscar_fatura(db, fatura_id):
     linhas = db.query(
         "SELECT f.*, u.nome AS empresa_nome, u.email_cobranca, u.cpf "
-        "AS empresa_cpf, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0) AS qtd_cobradas, "
+        "AS empresa_cpf, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0 AND i.isento = 0) AS qtd_cobradas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.isento = 1) AS qtd_isentas, "
         "f.id AS _id FROM faturas f JOIN usuarios u "
         "ON u.id = f.empresa_id WHERE f.id = ?", (fatura_id,))
     return linhas[0] if linhas else None
@@ -380,8 +445,10 @@ def sincronizar_presenca(db, presenca_id, momento=None,
     linhas = db.query(
         "SELECT p.id, p.diaria_id, p.freelancer_id, p.status, "
         "d.empresa_id, d.data, d.funcao, l.status AS lista_status, "
-        "l.fechada_em, f.nome AS freelancer_nome FROM presencas p "
+        "l.fechada_em, f.nome AS freelancer_nome, "
+        "e.isenta_cobranca AS empresa_isenta FROM presencas p "
         "JOIN diarias d ON d.id = p.diaria_id "
+        "JOIN usuarios e ON e.id = d.empresa_id "
         "JOIN listas_presenca l ON l.diaria_id = p.diaria_id "
         "JOIN usuarios f ON f.id = p.freelancer_id WHERE p.id = ?",
         (presenca_id,))
@@ -405,21 +472,27 @@ def sincronizar_presenca(db, presenca_id, momento=None,
         segunda, domingo = semana_de(p["data"])
         fatura = _fatura_aberta(db, p["empresa_id"], segunda, domingo,
                                 cfg, momento)
+        # Isenção tem prioridade sobre a cota de teste: item isento
+        # entra a R$ 0 e NÃO consome confirmação gratuita.
+        isento = bool(p.get("empresa_isenta"))
         usadas = _cota_usada(db, p["empresa_id"])
-        gratuito = usadas < cfg["cota_gratuita"]
+        gratuito = not isento and usadas < cfg["cota_gratuita"]
         descricao = f"{p['funcao']} — {p['freelancer_nome']} trabalhou"
-        if gratuito:
+        if isento:
+            descricao += " — isento"
+        elif gratuito:
             descricao += (f" — teste gratuito "
                           f"({usadas + 1}/{cfg['cota_gratuita']})")
         db.execute(
             "INSERT OR IGNORE INTO itens_fatura (fatura_id, presenca_id, "
             "diaria_id, freelancer_id, data, descricao, valor_centavos, "
-            "preco_centavos, gratuito, tipo, chave, criado_em) "
-            "VALUES (?,?,?,?,?,?,?,?,?,'confirmacao',?,?)",
+            "preco_centavos, gratuito, isento, tipo, chave, criado_em) "
+            "VALUES (?,?,?,?,?,?,?,?,?,?,'confirmacao',?,?)",
             (fatura["id"], presenca_id, p["diaria_id"], p["freelancer_id"],
              p["data"], descricao,
-             0 if gratuito else cfg["preco_centavos"],
+             0 if (gratuito or isento) else cfg["preco_centavos"],
              cfg["preco_centavos"], 1 if gratuito else 0,
+             1 if isento else 0,
              chave_item, dom.fmt_dt(momento)))
         return _recalcular_fatura(db, fatura["id"], momento)
     # ausente: falta nunca é cobrada
@@ -518,6 +591,7 @@ def sincronizar_diaria(db, diaria_id, momento=None):
             f"{fatura['semana_inicio'][5:7]}: "
             f"{fatura['qtd_itens']} confirmação(ões) trabalhada(s) "
             f"({fatura.get('qtd_gratuitas', 0)} de teste gratuito, "
+            f"{fatura.get('qtd_isentas', 0)} isenta(s), "
             f"{fatura.get('qtd_cobradas', 0)} cobrada(s)), "
             f"total R$ {fatura['total_centavos'] / 100:.2f}"
             + (f" (vencimento {fatura['vencimento'][8:10]}/"
@@ -551,6 +625,10 @@ def empresa_pausada(db, empresa_id, momento=None, cfg=None):
     if not (cfg or configuracao(db))["ativa"]:
         return []
     sincronizar_empresa(db, empresa_id, momento)
+    if empresa_isenta(db, empresa_id):
+        # Isenta nunca pausa por fatura vencida (fatura antiga de
+        # antes da isenção continua registrada, sem travar a empresa).
+        return []
     vencidas = faturas_vencidas(db, empresa_id, momento)
     if not vencidas:
         return []
@@ -615,7 +693,7 @@ def faturas_da_empresa(db, empresa_id, momento=None):
     momento = momento or dom.agora()
     sincronizar_empresa(db, empresa_id, momento)
     linhas = db.query(
-        "SELECT f.*, u.nome AS empresa_nome, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0) AS qtd_cobradas, "
+        "SELECT f.*, u.nome AS empresa_nome, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0 AND i.isento = 0) AS qtd_cobradas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.isento = 1) AS qtd_isentas, "
         "f.id AS _id FROM faturas f "
         "JOIN usuarios u ON u.id = f.empresa_id WHERE f.empresa_id = ? "
         "ORDER BY f.semana_inicio DESC, f.id DESC LIMIT 60", (empresa_id,))
@@ -634,7 +712,7 @@ def detalhe_fatura(db, empresa_id, fatura_id, momento=None):
 def faturas_admin(db, momento=None, limite=100):
     momento = momento or dom.agora()
     linhas = db.query(
-        "SELECT f.*, u.nome AS empresa_nome, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0) AS qtd_cobradas, "
+        "SELECT f.*, u.nome AS empresa_nome, " + "(SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 1) AS qtd_gratuitas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.gratuito = 0 AND i.isento = 0) AS qtd_cobradas, (SELECT COUNT(*) FROM itens_fatura i WHERE i.fatura_id = f.id AND i.tipo = 'confirmacao' AND i.isento = 1) AS qtd_isentas, "
         "f.id AS _id FROM faturas f "
         "JOIN usuarios u ON u.id = f.empresa_id "
         "ORDER BY f.semana_inicio DESC, f.id DESC LIMIT ?", (limite,))

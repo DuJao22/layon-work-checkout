@@ -363,6 +363,8 @@ SCHEMA = [
         chave_pix TEXT,
         chave_pix_tipo TEXT,
         chave_pix_declaracao_em TEXT,
+        isenta_cobranca INTEGER NOT NULL DEFAULT 0,
+        isenta_cobranca_em TEXT,
         cidade TEXT NOT NULL DEFAULT '',
         senha_hash TEXT NOT NULL,
         bloqueado INTEGER NOT NULL DEFAULT 0,
@@ -607,6 +609,7 @@ SCHEMA = [
         valor_centavos INTEGER NOT NULL,
         preco_centavos INTEGER NOT NULL DEFAULT 0,
         gratuito INTEGER NOT NULL DEFAULT 0,
+        isento INTEGER NOT NULL DEFAULT 0,
         tipo TEXT NOT NULL DEFAULT 'confirmacao'
             CHECK (tipo IN ('confirmacao','ajuste_credito',
                             'ajuste_debito')),
@@ -723,6 +726,20 @@ def inicializar(db):
                    "gratuito INTEGER NOT NULL DEFAULT 0")
     db.execute("CREATE INDEX IF NOT EXISTS idx_itens_fatura_gratuito "
                "ON itens_fatura(gratuito, presenca_id)")
+    # Migração idempotente (isenção da taxa, decisão do admin geral):
+    # empresa marcada isenta não gera cobrança (item a R$ 0 "isento",
+    # sem consumir a cota de teste). Conta existente nasce NÃO isenta;
+    # item antigo nasce não isento. Nada disso aparece em página
+    # pública/de vendas — só admin e a própria empresa no extrato.
+    if "isenta_cobranca" not in colunas:
+        db.execute("ALTER TABLE usuarios ADD COLUMN isenta_cobranca "
+                   "INTEGER NOT NULL DEFAULT 0")
+    if "isenta_cobranca_em" not in colunas:
+        db.execute("ALTER TABLE usuarios ADD COLUMN isenta_cobranca_em "
+                   "TEXT")
+    if "isento" not in colunas_item:
+        db.execute("ALTER TABLE itens_fatura ADD COLUMN isento "
+                   "INTEGER NOT NULL DEFAULT 0")
     # Um INSERT só (antes eram 9 roundtrips ao Turso a cada subida).
     valores = ",".join("(?) " for _ in CATEGORIAS_INICIAIS).replace(" ", "")
     db.execute(f"INSERT OR IGNORE INTO categorias (nome) VALUES {valores}",

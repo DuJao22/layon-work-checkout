@@ -1429,6 +1429,18 @@ class App:
                 cobranca.liberar_empresa_admin(db, int(m.group(1)))
                 return self.redirecionar(
                     "/admin/cobranca?aviso=Publicação+liberada")
+            # Isenção da taxa por empresa: só admin geral (esta área
+            # já exige papel admin); nada em página pública/de vendas.
+            m = re.match(r"^/admin/cobranca/empresas/(\d+)/isencao$",
+                         caminho)
+            if m:
+                isenta = form.get("isenta") == "1"
+                cobranca.definir_isencao_admin(db, int(m.group(1)),
+                                               isenta)
+                return self.redirecionar(
+                    "/admin/cobranca?aviso="
+                    + ("Empresa+isenta+da+taxa" if isenta
+                       else "Isenção+retirada"))
         if caminho == "/admin/cobranca" and metodo == "GET":
             return self.pagina(
                 ctx, "Cobrança da plataforma",
