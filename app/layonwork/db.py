@@ -646,6 +646,19 @@ SCHEMA = [
     "ON cobrancas_pix(fatura_id, status)",
     "CREATE INDEX IF NOT EXISTS idx_itens_fatura_gratuito "
     "ON itens_fatura(gratuito, presenca_id)",
+    # Portaria da empresa: página exclusiva por link (token longo,
+    # revogável/regenerável) com os confirmados de hoje/próximas horas
+    # para liberar a entrada, + e-mail automático opcional (Resend).
+    # Uma portaria por empresa. Token nunca vai para log/auditoria.
+    """CREATE TABLE IF NOT EXISTS portarias (
+        empresa_id INTEGER PRIMARY KEY REFERENCES usuarios(id),
+        nome TEXT NOT NULL DEFAULT 'Portaria',
+        email TEXT,
+        token TEXT UNIQUE,
+        ativo INTEGER NOT NULL DEFAULT 1,
+        criado_em TEXT NOT NULL,
+        atualizado_em TEXT NOT NULL
+    )""",
 ]
 
 CATEGORIAS_INICIAIS = [

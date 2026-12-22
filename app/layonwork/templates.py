@@ -1688,3 +1688,133 @@ def pagina_cobranca_admin(cfg, resumo, faturas, token, cotas=None):
       for c in (cotas or [])) or '<p class="vazio">Nenhuma empresa cadastrada.</p>'}
     <h2>Faturas por empresa/semana</h2>
     {linhas}"""
+
+
+# ------------------------------------------------------------- portaria
+
+def bloco_portaria_empresa(portaria, link, token, email_ativado):
+    """Seção Portaria no painel da empresa: cadastro, link exclusivo
+    e estado do e-mail automático."""
+    nome = portaria["nome"] if portaria else "Portaria"
+    email = (portaria.get("email") or "") if portaria else ""
+    if portaria and link:
+        estado_link = f"""
+      <p class="meta">Link exclusivo da sua portaria (quem tem o link vê
+      só os confirmados da sua empresa, sem login):</p>
+      <p><input type="text" readonly value="{esc(link)}"
+        style="width:100%;padding:.7rem;border:1.5px solid var(--linha);
+        border-radius:12px" onclick="this.select()"></p>
+      <p><a class="btn btn-claro" href="{esc(link)}" target="_blank"
+        rel="noopener">Abrir página da portaria</a></p>
+      <form method="post" action="/empresa/portaria/regenerar" class="inline"
+        onsubmit="return confirm('Gerar um link novo? O link atual para de funcionar na hora.')">
+        {csrf(token)}<button class="btn btn-claro" type="submit">🔄 Gerar link novo</button>
+      </form>
+      <form method="post" action="/empresa/portaria/revogar" class="inline"
+        onsubmit="return confirm('Revogar o link? A página da portaria sai do ar até você gerar outro.')">
+        {csrf(token)}<button class="btn btn-perigo" type="submit">Revogar link</button>
+      </form>"""
+    elif portaria:
+        estado_link = ('<p class="meta">⚠️ O link da portaria está revogado — '
+                       'salve o cadastro para gerar um link novo.</p>')
+    else:
+        estado_link = ('<p class="meta">Cadastre a portaria e o sistema gera '
+                       'o link exclusivo dela na hora.</p>')
+    if email and email_ativado:
+        estado_email = ('<p class="meta">✅ E-mail automático ativo: ao '
+                        'confirmar (ou cancelar) um freelancer, a portaria '
+                        'recebe o aviso para liberar a entrada.</p>')
+    elif email:
+        estado_email = ('<p class="meta">⚠️ E-mail da portaria cadastrado, '
+                        'mas o disparo automático ainda não foi ativado no '
+                        'servidor — a página da portaria já funciona pelo '
+                        'link acima.</p>')
+    else:
+        estado_email = ('<p class="meta">Sem e-mail cadastrado, a portaria '
+                        'acompanha só pela página do link (atualiza '
+                        'sozinha).</p>')
+    return f"""
+<section class="cartao" id="portaria">
+  <h2>🚪 Portaria — liberar entrada</h2>
+  <p class="meta">Confirmou um freelancer? Ele aparece na página da sua
+  portaria para conferir foto, nome, função e horário e liberar a
+  entrada — sem CPF, sem telefone, sem chave Pix.</p>
+  <form method="post" action="/empresa/portaria" class="form">
+    {csrf(token)}
+    {campo("Nome do local / portão", "nome", nome, obrigatorio=True,
+           dica="Ex.: Portaria principal, Portão B, Recepção do buffet")}
+    {campo("E-mail da portaria (opcional)", "email", email, tipo="email",
+           dica="Se preencher, cada confirmação/cancelamento dispara um e-mail automático para a portaria.")}
+    <button class="btn" type="submit">Salvar portaria</button>
+  </form>
+  {estado_link}
+  {estado_email}
+</section>"""
+
+
+def pagina_portaria(dados, token):
+    """Página pública da portaria (link exclusivo): grande, legível de
+    longe, atualiza sozinha a cada 30s. Só confirmados."""
+    portaria = dados["portaria"]
+    momento = dados["momento"]
+    cartoes = ""
+    for i in dados["itens"]:
+        if i.get("freelancer_tem_foto"):
+            foto = (f'<img class="portaria-foto" '
+                    f'src="/portaria/{esc(token)}/foto/{i["freelancer_id"]}" '
+                    f'alt="{esc(i["freelancer_nome"])}">')
+        else:
+            foto = (f'<span class="portaria-foto portaria-iniciais">'
+                    f'{esc(iniciais(i["freelancer_nome"]))}</span>')
+        selo = ('<span class="badge ok">✅ Horário chegou — liberar</span>'
+                if i["chegou_horario"] else
+                '<span class="badge destaque">🕐 Aguardando horário</span>')
+        local = " · ".join(x for x in (i.get("local"), i.get("cidade")) if x)
+        cartoes += f"""
+      <article class="portaria-cartao">
+        {foto}
+        <div>
+          <h2>{esc(i["freelancer_nome"])}</h2>
+          <p class="portaria-funcao">{esc(i["funcao"])} · {esc(i["empresa_nome"])}</p>
+          <p class="portaria-hora">📅 {data_br(i["data"])} · 🕐 início às {hora(i["inicio"])}</p>
+          {f'<p class="meta">📍 {esc(local)}</p>' if local else ""}
+          <p>{selo}</p>
+        </div>
+      </article>"""
+    if not cartoes:
+        cartoes = ('<p class="portaria-vazio">Nenhum freelancer confirmado '
+                   'para hoje / próximas horas.</p>')
+    atualizado = momento.strftime("%H:%M:%S")
+    return f"""<!DOCTYPE html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="refresh" content="30">
+<meta name="robots" content="noindex, nofollow">
+<title>Portaria · {esc(portaria["empresa_nome"])} · Layon Work</title>
+<meta name="theme-color" content="#2b2a6b">
+<link rel="stylesheet" href="/static/style.css?v={ASSET_VERSAO}">
+<style>
+.portaria-pagina{{max-width:820px;margin:0 auto;padding:1rem}}
+.portaria-topo{{background:linear-gradient(150deg,var(--indigo),var(--indigo-2));
+color:#fff;border-radius:18px;padding:1.2rem;margin-bottom:1rem}}
+.portaria-topo h1{{margin:.1rem 0;font-size:1.7rem}}
+.portaria-cartao{{display:flex;gap:1rem;align-items:center;background:var(--cartao);
+border:1px solid var(--linha);border-radius:18px;padding:1rem;margin:.7rem 0}}
+.portaria-cartao h2{{margin:.1rem 0;font-size:1.45rem}}
+.portaria-foto{{width:96px;height:96px;border-radius:20px;object-fit:cover;flex:none}}
+.portaria-iniciais{{display:inline-flex;align-items:center;justify-content:center;
+background:#eef0ff;color:var(--indigo);font-size:2rem;font-weight:800}}
+.portaria-funcao{{font-size:1.1rem;margin:.2rem 0}}
+.portaria-hora{{font-size:1.05rem;font-weight:700;margin:.2rem 0}}
+.portaria-vazio{{font-size:1.15rem;color:var(--muted);padding:1.5rem 0}}
+</style></head>
+<body><main class="portaria-pagina">
+  <header class="portaria-topo">
+    <p style="margin:0;opacity:.85">🚪 {esc(portaria["nome"])}</p>
+    <h1>{esc(portaria["empresa_nome"])}</h1>
+    <p style="margin:.2rem 0 0">Confirmados para liberar a entrada ·
+    atualizado às {atualizado} (atualiza sozinho)</p>
+  </header>
+  {cartoes}
+  <footer class="rodape">Layon Work — só quem está nesta lista foi confirmado pela empresa.</footer>
+</main></body></html>"""

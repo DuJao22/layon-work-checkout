@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, quote, urlparse
 
 from . import cobranca
 from . import domain as dom
+from . import portaria as portaria_mod
 from . import push as push_mod
 from . import pwa
 from . import templates as tpl
@@ -139,7 +140,7 @@ class App:
         return status, "text/html; charset=utf-8", html.encode(), []
 
     def redirecionar(self, destino, cookie=None):
-        headers = [("Location", quote(destino, safe="/?&=+%"))]
+        headers = [("Location", quote(destino, safe="/?&=+%#"))]
         if cookie is not None:
             headers.append(("Set-Cookie", cookie))
         return 303, "text/html; charset=utf-8", b"", headers
@@ -346,6 +347,37 @@ class App:
                                        cliente=self.mp_cliente)
             return 200, "application/json", b'{"ok":true}', [
                 ("Cache-Control", "no-store")]
+
+
+        # Página da portaria (link exclusivo, sem login): só os
+        # confirmados da empresa dona do link. Token inválido ou
+        # revogado = 404, sem confirmar que o link existiu.
+        m = re.match(r"^/portaria/([A-Za-z0-9_-]+)(?:/foto/(\d+))?$", caminho)
+        if m and metodo == "GET":
+            token_portaria = m.group(1)
+            if m.group(2):
+                freelancer_id = int(m.group(2))
+                if not portaria_mod.foto_autorizada(
+                        db, token_portaria, freelancer_id):
+                    return 404, "text/plain", b"nao encontrado", []
+                imagem = dom.buscar_imagem(db, freelancer_id)
+                if not imagem:
+                    return 404, "text/plain", b"nao encontrado", []
+                mime, dados_img, _atualizado = imagem
+                return 200, mime, dados_img, [
+                    ("Cache-Control", "private, max-age=300"),
+                    ("X-Content-Type-Options", "nosniff")]
+            dados = portaria_mod.lista_portaria(db, token_portaria)
+            if not dados:
+                return self.pagina(
+                    ctx, "Não encontrado",
+                    "<h1>Página não encontrada</h1>"
+                    "<p>Confira o link da portaria com a empresa.</p>",
+                    status=404)
+            return 200, "text/html; charset=utf-8", \
+                tpl.pagina_portaria(dados, token_portaria).encode(), \
+                [("Cache-Control", "no-store"),
+                 ("X-Robots-Tag", "noindex, nofollow")]
 
         # público
         if caminho == "/" and metodo == "GET":
@@ -560,7 +592,8 @@ class App:
             <p><a class="btn" href="/empresa/quem-vai">👥 Quem vai hoje/amanhã</a>
             <a class="btn btn-claro" href="/empresa/financeiro">🧾 Financeiro — presenças e pagamentos</a>
             <a class="btn btn-claro" href="/empresa/historico">🗂️ Histórico — quem trabalhou</a>
-            <a class="btn btn-claro" href="/empresa/prioritarios">⭐ Prioritários</a></p>
+            <a class="btn btn-claro" href="/empresa/prioritarios">⭐ Prioritários</a>
+            <a class="btn btn-claro" href="/empresa/configuracoes#portaria">🚪 Portaria</a></p>
             <h2>Hoje</h2>{''.join(tpl.card_diaria_empresa(d) for d in de_hoje) or '<p class="vazio">Nenhuma diária hoje.</p>'}
             <h2>Próximas</h2>{''.join(tpl.card_diaria_empresa(d) for d in proximas[:5]) or '<p class="vazio">Nenhuma diária próxima.</p>'}"""
             return self.pagina(ctx, "Início", corpo)
@@ -660,6 +693,12 @@ class App:
                         <form method="post" class="inline" action="/empresa/diarias/{diaria_id}/nao-confirmar">
                         {tpl.csrf(token_csrf)}<input type="hidden" name="interesse_id" value="{i['id']}">
                         <button class="btn btn-mini btn-claro" type="submit">Recusar</button></form>"""
+                    if i["status"] == "confirmado" and dom.agora() < dom.parse_dt(diaria["inicio"]):
+                        botoes += f"""
+                        <form method="post" class="inline" action="/empresa/diarias/{diaria_id}/cancelar-confirmacao"
+                          onsubmit="return confirm('Cancelar a confirmação de {esc(i['freelancer_nome'])}? A vaga reabre e a portaria é avisada para não liberar a entrada.')">
+                        {tpl.csrf(token_csrf)}<input type="hidden" name="interesse_id" value="{i['id']}">
+                        <button class="btn btn-mini btn-perigo" type="submit">Cancelar confirmação</button></form>"""
                     selo = ' <span class="badge destaque">prioritário</span>' if i["prioritario"] else ""
                     if i.get("freelancer_bloqueio_ate"):
                         selo += (f' <span class="badge alerta">⛔ bloqueado '
@@ -803,7 +842,7 @@ class App:
             push_mod.enviar_async(db, freelancer_id)
             return self.redirecionar(
                 f"/empresa/diarias/{diaria_id}?aviso=Avaliação+salva")
-        m = re.match(r"^/empresa/diarias/(\d+)/(confirmar|nao-confirmar)$", caminho)
+        m = re.match(r"^/empresa/diarias/(\d+)/(confirmar|nao-confirmar|cancelar-confirmacao)$", caminho)
         if m and metodo == "POST":
             self.conferir_csrf(ctx, form)
             diaria_id = int(m.group(1))
@@ -811,6 +850,10 @@ class App:
             if m.group(2) == "confirmar":
                 dom.confirmar(db, empresa["id"], diaria_id, interesse_id)
                 aviso = "Freelancer+confirmado"
+            elif m.group(2) == "cancelar-confirmacao":
+                dom.cancelar_confirmacao(db, empresa["id"], diaria_id,
+                                         interesse_id)
+                aviso = "Confirmação+cancelada+—+vaga+reaberta+e+portaria+avisada"
             else:
                 dom.nao_confirmar(db, empresa["id"], diaria_id, interesse_id)
                 aviso = "Interesse+não+confirmado"
@@ -985,10 +1028,31 @@ class App:
               CPF do responsável: {esc(dom.mascarar_cpf(empresa.get('cpf')))}</p>
               <button class="btn" type="submit">Salvar dados</button>
             </form>
+            {tpl.bloco_portaria_empresa(
+                portaria_mod.portaria_da_empresa(db, empresa["id"]),
+                portaria_mod.link_portaria(
+                    portaria_mod.portaria_da_empresa(db, empresa["id"])),
+                token_csrf, portaria_mod.email_configurado())}
             {tpl.bloco_notificacoes_telefone()}
             <h2>Avaliações recebidas</h2>
             {tpl.lista_avaliacoes(dom.avaliacoes_recebidas(db, empresa["id"]))}"""
             return self.pagina(ctx, "Minha empresa", corpo)
+        if caminho in ("/empresa/portaria", "/empresa/portaria/regenerar",
+                       "/empresa/portaria/revogar") and metodo == "POST":
+            self.conferir_csrf(ctx, form)
+            if caminho == "/empresa/portaria":
+                portaria_mod.salvar_portaria(
+                    db, empresa["id"], form.get("nome", ""),
+                    form.get("email", ""))
+                aviso = "Portaria+salva"
+            elif caminho.endswith("/regenerar"):
+                portaria_mod.regenerar_link(db, empresa["id"])
+                aviso = "Link+novo+gerado+—+o+antigo+não+funciona+mais"
+            else:
+                portaria_mod.revogar_link(db, empresa["id"])
+                aviso = "Link+da+portaria+revogado"
+            return self.redirecionar(
+                f"/empresa/configuracoes?aviso={aviso}#portaria")
         if caminho == "/empresa/logo" and metodo == "POST":
             self.conferir_csrf(ctx, form)
             imagem = self.imagem_enviada(ctx, form)
