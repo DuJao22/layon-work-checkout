@@ -113,7 +113,7 @@ class TestErrosDeRedeSemVazar(unittest.TestCase):
     def test_excecao_de_rede_com_segredo_nao_vaza(self):
         erro = Exception(f"falha em {URL_VALIDA} token={TOKEN_FALSO} "
                          f"senha={SENHA_FALSA}")
-        with mock.patch.object(dbmod.urllib.request, "urlopen",
+        with mock.patch.object(TursoDB, "_post_pipeline",
                                side_effect=erro):
             with self.assertRaises(DBError) as ctx:
                 self.db.query("SELECT 1")
@@ -122,10 +122,8 @@ class TestErrosDeRedeSemVazar(unittest.TestCase):
         self.assertTrue(ctx.exception.__suppress_context__)
 
     def test_http_error_so_codigo_sem_url(self):
-        erro = urllib.error.HTTPError(
-            URL_VALIDA + "/v2/pipeline", 401, "Unauthorized", {}, None)
-        with mock.patch.object(dbmod.urllib.request, "urlopen",
-                               side_effect=erro):
+        with mock.patch.object(TursoDB, "_post_pipeline",
+                               return_value=(401, b"Unauthorized")):
             with self.assertRaises(DBError) as ctx:
                 self.db.query("SELECT 1")
         self._assert_sem_segredos(str(ctx.exception))
@@ -138,11 +136,8 @@ class TestErrosDeRedeSemVazar(unittest.TestCase):
              "error": {"message": f"token {TOKEN_FALSO} senha {SENHA_FALSA}"}},
             {"type": "ok", "response": {"type": "close"}},
         ]}).encode()
-        resp = io.BytesIO(corpo)
-        resp.__enter__ = lambda s: s
-        resp.__exit__ = lambda s, *a: False
-        with mock.patch.object(dbmod.urllib.request, "urlopen",
-                               return_value=resp):
+        with mock.patch.object(TursoDB, "_post_pipeline",
+                               return_value=(200, corpo)):
             with self.assertRaises(DBError) as ctx:
                 self.db.query("SELECT 1")
         self._assert_sem_segredos(str(ctx.exception))
