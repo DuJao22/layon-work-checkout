@@ -102,7 +102,7 @@ class Cenario:
         self.freelancers = [
             dom.cadastrar(self.db, "freelancer", f"Free {i}",
                           f"3199999001{i}", CPFS[i + 1], "Contagem",
-                          "senha123", 1)
+                          "senha123", 1, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
             for i in range(3)]
 
     def diaria_fechada(self, marcacoes, dias_atras=0):
@@ -417,7 +417,7 @@ class TestFluxoHTTPCheckout(unittest.TestCase):
                                 "senha123", 1)
         free = dom.cadastrar(db, "freelancer", "Free HTTP",
                              "31999990019", CPFS[4], "Contagem",
-                             "senha123", 1)
+                             "senha123", 1, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
         agora = dom.agora()
         inicio = agora - timedelta(hours=2)
         _, did = db.execute(
@@ -503,7 +503,7 @@ class TestFluxoHTTPCheckout(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn("faturado", html)
         self.assertIn("Buffet HTTP", html)
-        self.assertIn("Teste gratuito por empresa", html)
+        self.assertIn("Teste gratuito e isenção por empresa", html)
         self.assertIn("Confirmações gratuitas de teste", html)
         self.assertNotIn("token-de-teste", html)
         status, _, html, _ = self.pedir("GET", "/admin",
@@ -554,7 +554,7 @@ class TestCotaGratuita(unittest.TestCase):
                       detalhe["itens"][9]["descricao"])
         saldo = cobranca.saldo_cota(c.db, c.empresa["id"])
         self.assertEqual(saldo, {"cota": 10, "usadas": 10,
-                                 "restantes": 0})
+                                 "restantes": 0, "isenta": False})
         # Pix da fatura mista cobra só o excedente (1 × R$ 10).
         cliente, transporte = cliente_mock()
         pix = cobranca.gerar_pix_fatura(
