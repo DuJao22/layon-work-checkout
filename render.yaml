@@ -30,15 +30,3 @@ services:
       # fatura avisa "cobrança ainda não ativada".
       - key: MERCADO_PAGO_ACCESS_TOKEN
         sync: false
-      # E-mail automático da portaria (Resend, plano gratuito):
-      # SOMENTE a chave, colada direto no Render. Sem ela, o sistema
-      # funciona e a tela da empresa avisa que o e-mail não foi
-      # ativado (a página da portaria pelo link funciona igual).
-      - key: RESEND_API_KEY
-        sync: false
-      # Remetente do e-mail da portaria (opcional). Sem preencher,
-      # usa o remetente de teste do Resend; para enviar a qualquer
-      # e-mail, verificar um domínio no Resend e preencher aqui,
-      # ex.: Layon Work <portaria@seudominio.com.br>
-      - key: EMAIL_REMETENTE
-        sync: false

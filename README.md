@@ -28,7 +28,7 @@ app/
     db.py                 Turso (libSQL via API HTTP) ou SQLite local
     domain.py             regras de negócio (fases, EU VOU, confirmação…)
     cobranca.py           fatura semanal + Pix Mercado Pago (só access token)
-    portaria.py           página da portaria por link + e-mail Resend
+    portaria.py           página da portaria por sublink exclusivo
     web.py                rotas HTTP, sessão, CSRF, proteção por perfil
     templates.py          HTML da interface base (fácil de substituir)
     static/style.css      identidade índigo + âmbar, mobile-first
@@ -50,7 +50,7 @@ tests/
   test_quem_vai.py        quem vai: confirmados x pedidos, hoje/amanhã
   test_cobranca_checkout.py fatura semanal, Pix/webhook mockados, pausa
   test_chave_pix.py       chave Pix do freelancer: cadastro, trava, cópia
-  test_portaria.py        portaria: link, isolamento, e-mail mockado
+  test_portaria.py        portaria: sublink, isolamento, sem e-mail
 tools/
   gerar_vapid.py          opcional: gera par VAPID próprio p/ variáveis
 render.yaml               serviço web no Render + variáveis de ambiente
@@ -422,20 +422,15 @@ Recuperação de senha no MVP é manual pelo admin (sem SMS pago).
 
 ## Portaria (liberar entrada)
 
-A empresa cadastra a portaria em **Minha empresa → Portaria** (nome do
-local/portão + e-mail opcional) e o sistema gera um **link exclusivo**
-`/portaria/<token>`: quem tem o link vê, sem login, só os freelancers
-**confirmados** daquela empresa de hoje e das próximas horas (foto,
-nome, função, horário), atualizando sozinho — sem CPF, telefone ou
-chave Pix. O link é revogável/regenerável pela empresa; token inválido
-ou revogado responde 404.
-
-E-mail automático (opcional, gratuito): criar conta no
-[Resend](https://resend.com) e colar **somente** `RESEND_API_KEY` no
-Render (Environment). Ao confirmar, cancelar uma confirmação, o
-freelancer desistir confirmado ou a diária ser cancelada, a portaria
-recebe e-mail com nome/função/horário + link da lista. Sem a chave, o
-sistema funciona igual e a tela avisa que o e-mail não foi ativado;
-falha de e-mail nunca quebra a confirmação. `EMAIL_REMETENTE` é
-opcional (sem ele, usa o remetente de teste do Resend, que só entrega
-para o e-mail dono da conta até verificar um domínio).
+A empresa cadastra a portaria em **Minha empresa → Portaria** (só o
+nome do local/portão) e o sistema gera um **sublink exclusivo**
+`/portaria/<token>`. O administrador da empresa (quem lança as vagas)
+copia esse sublink — botão **Copiar link** / **Enviar para a portaria**
+(WhatsApp/compartilhar) na mesma tela — e manda para a portaria. Quem
+tem o link vê, sem login, só os freelancers **confirmados** daquela
+empresa de hoje e das próximas horas (foto, nome, função, horário):
+as confirmações (e cancelamentos/desistências) aparecem e somem lá
+automaticamente, atualizando sozinho — sem CPF, telefone ou chave
+Pix. **Sem disparo por e-mail** (decisão do João, 2026-12-22): nenhuma
+variável de e-mail no Render. O link é revogável/regenerável pela
+empresa; token inválido ou revogado responde 404.
