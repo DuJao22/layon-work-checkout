@@ -11,6 +11,8 @@ Princípios:
 - Isolamento multiempresa: toda leitura/escrita de empresa filtra por
   empresa_id; freelancer só enxerga o que a fase permite.
 """
+import ast
+import base64
 import hashlib
 import hmac
 import re
@@ -374,6 +376,55 @@ def remover_imagem(db, usuario):
     return bool(afetadas)
 
 
+def _mime_por_assinatura(dados):
+    if dados[:3] == b"\xff\xd8\xff" and dados[-2:] == b"\xff\xd9":
+        return "image/jpeg"
+    if (dados[:8] == b"\x89PNG\r\n\x1a\n" and len(dados) >= 24
+            and dados[12:16] == b"IHDR"):
+        return "image/png"
+    if len(dados) >= 16 and dados[:4] == b"RIFF" and dados[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _normalizar_dados_imagem(dados):
+    """Bytes reais da imagem ou None.
+
+    Foto antiga pode ter sido gravada como TEXT (base64 ou repr de
+    bytes) em vez de BLOB: servir esse texto com Content-Type de
+    imagem quebra o avatar no navegador. Aqui a gente recupera o
+    formato antigo quando dá e devolve None quando não é imagem —
+    a rota responde 404 limpo e a interface cai para as iniciais,
+    nunca um 200 com corpo inválido/vazio.
+    """
+    candidatos = []
+    if isinstance(dados, (bytes, bytearray, memoryview)):
+        candidatos.append(bytes(dados))
+    elif isinstance(dados, str):
+        texto = dados.strip()
+        if texto.startswith("data:") and "," in texto:
+            texto = texto.split(",", 1)[1].strip()
+        if texto.startswith(("b'", 'b"')):
+            try:
+                valor = ast.literal_eval(texto)
+            except Exception:
+                valor = None
+            if isinstance(valor, bytes):
+                candidatos.append(valor)
+        compacto = "".join(texto.split())
+        try:
+            candidatos.append(base64.b64decode(
+                compacto + "=" * (-len(compacto) % 4), validate=True))
+        except Exception:
+            pass
+        candidatos.append(texto.encode("latin-1", "ignore"))
+    for candidato in candidatos:
+        mime = _mime_por_assinatura(candidato or b"")
+        if mime:
+            return mime, candidato
+    return None
+
+
 def buscar_imagem(db, usuario_id):
     linhas = db.query(
         "SELECT mime, dados, atualizado_em FROM imagens_perfil "
@@ -381,7 +432,11 @@ def buscar_imagem(db, usuario_id):
     if not linhas:
         return None
     linha = linhas[0]
-    return linha["mime"], bytes(linha["dados"]), linha["atualizado_em"]
+    normalizada = _normalizar_dados_imagem(linha["dados"])
+    if not normalizada:
+        return None
+    mime, dados = normalizada
+    return mime, dados, linha["atualizado_em"]
 
 
 def buscar_imagem_meta(db, usuario_id):

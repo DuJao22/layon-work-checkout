@@ -91,7 +91,18 @@ def _turso_value(cell):
     if t == "float":
         return float(cell["value"])
     if t == "blob":
-        return base64.b64decode(cell.get("base64") or "")
+        # Hrana usa "base64"; aceitar também "value" e padding ausente
+        # para uma célula fora do formato nunca virar foto vazia (200
+        # com corpo vazio = imagem quebrada no navegador).
+        bruto = cell.get("base64") or cell.get("value") or ""
+        if isinstance(bruto, (bytes, bytearray)):
+            return bytes(bruto)
+        bruto = str(bruto).strip()
+        bruto += "=" * (-len(bruto) % 4)
+        try:
+            return base64.b64decode(bruto)
+        except Exception:
+            return b""
     return cell.get("value")
 
 

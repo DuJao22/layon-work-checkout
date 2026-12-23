@@ -162,6 +162,24 @@ class App:
         if not hmac.compare_digest(form.get("csrf", ""), _csrf(ctx["token"])):
             raise dom.Erro("sessão expirada — recarregue a página e tente de novo")
 
+    def _credenciais_admin_ok(self, usuario, senha):
+        """Admin geral (ambiente) com comparação segura dos DOIS campos
+        sempre — sem vazar se o usuário é o admin. Sem rate-limit no
+        login comum hoje; o admin segue o mesmo comportamento."""
+        admin_usuario = os.environ.get("ADMIN_USUARIO", "")
+        admin_senha = os.environ.get("ADMIN_SENHA", "")
+        if not admin_usuario or not admin_senha:
+            return False
+        usuario_ok = hmac.compare_digest((usuario or "").strip(),
+                                         admin_usuario)
+        senha_ok = hmac.compare_digest(senha or "", admin_senha)
+        return usuario_ok and senha_ok
+
+    def _entrar_admin(self, db):
+        token = dom.criar_sessao(db, None, "admin")
+        dom.auditar(db, "admin", "login_admin")
+        return self.redirecionar("/admin", self.cookie_sessao(token))
+
     # -------------------------------------------------------------- rotas
     def tratar(self, metodo, caminho, query, form, cookies, arquivos=None,
                cabecalhos=None):
@@ -310,13 +328,15 @@ class App:
             meta = dom.buscar_imagem_meta(db, dono_id)
             esperado = "empresa" if tipo_midia == "logo" else "freelancer"
             if not meta or meta["dono_tipo"] != esperado \
-                    or not meta["imagem_mime"]:
-                return 404, "text/plain", b"nao encontrado", []
+                    or not meta["imagem_mime"] or not meta["imagem_bytes"]:
+                return 404, "text/plain", b"nao encontrado", \
+                    [("Cache-Control", "no-store")]
             if tipo_midia == "foto":
                 quem = "admin" if ctx["papel"] == "admin" else ctx["usuario"]
                 if not dom.pode_ver_foto(db, quem, dono_id):
                     # 404 (não 403): não confirma nem que a foto existe.
-                    return 404, "text/plain", b"nao encontrado", []
+                    return 404, "text/plain", b"nao encontrado", \
+                        [("Cache-Control", "no-store")]
             mime = meta["imagem_mime"]
             etag = '"' + hashlib.sha256(
                 f"{dono_id}:{meta['imagem_em']}:{meta['imagem_bytes']}"
@@ -328,7 +348,10 @@ class App:
                                         ("Cache-Control", cache)]
             imagem = dom.buscar_imagem(db, dono_id)
             if not imagem:
-                return 404, "text/plain", b"nao encontrado", []
+                # Dado antigo/corrompido: 404 sem cache (nunca 200 vazio,
+                # que o navegador guardaria como imagem quebrada).
+                return 404, "text/plain", b"nao encontrado", \
+                    [("Cache-Control", "no-store")]
             mime, dados, atualizado = imagem
             return 200, mime, dados, [("ETag", etag),
                                       ("Cache-Control", cache),
@@ -362,7 +385,8 @@ class App:
                     return 404, "text/plain", b"nao encontrado", []
                 imagem = dom.buscar_imagem(db, freelancer_id)
                 if not imagem:
-                    return 404, "text/plain", b"nao encontrado", []
+                    return 404, "text/plain", b"nao encontrado", \
+                        [("Cache-Control", "no-store")]
                 mime, dados_img, _atualizado = imagem
                 return 200, mime, dados_img, [
                     ("Cache-Control", "private, max-age=300"),
@@ -413,6 +437,12 @@ class App:
         if caminho == "/login":
             if metodo == "GET":
                 return self.pagina(ctx, "Entrar", tpl.form_login())
+            # Admin geral entra pela MESMA tela: credenciais de ambiente
+            # no campo de telefone/usuário caem direto no dashboard,
+            # com a mesma sessão admin separada de /admin/login.
+            if self._credenciais_admin_ok(form.get("telefone", ""),
+                                          form.get("senha", "")):
+                return self._entrar_admin(db)
             usuario = dom.autenticar(db, form.get("telefone", ""), form.get("senha", ""))
             token = dom.criar_sessao(db, usuario["id"], usuario["tipo"])
             destino = "/empresa" if usuario["tipo"] == "empresa" else "/freelancer"
@@ -432,16 +462,13 @@ class App:
                 {tpl.campo("Senha", "senha", "", tipo="password", obrigatorio=True)}
                 <button class="btn btn-grande" type="submit">Entrar</button></form>"""
                 return self.pagina(ctx, "Admin geral", corpo)
-            admin_usuario = os.environ.get("ADMIN_USUARIO", "")
-            admin_senha = os.environ.get("ADMIN_SENHA", "")
-            if not admin_usuario or not admin_senha:
+            if not (os.environ.get("ADMIN_USUARIO", "")
+                    and os.environ.get("ADMIN_SENHA", "")):
                 raise dom.Erro("admin não configurado (ADMIN_USUARIO/ADMIN_SENHA no Render)")
-            if not (hmac.compare_digest(form.get("usuario", ""), admin_usuario)
-                    and hmac.compare_digest(form.get("senha", ""), admin_senha)):
+            if not self._credenciais_admin_ok(form.get("usuario", ""),
+                                              form.get("senha", "")):
                 raise dom.Erro("usuário ou senha incorretos")
-            token = dom.criar_sessao(db, None, "admin")
-            dom.auditar(db, "admin", "login_admin")
-            return self.redirecionar("/admin", self.cookie_sessao(token))
+            return self._entrar_admin(db)
         if caminho == "/admin/api/dashboard":
             # Polling da dashboard: JSON só para admin logado (401, sem
             # redirect, para o JS saber que a sessão caiu).

@@ -164,9 +164,12 @@ def avatar(nome, usuario_id, tipo_midia, tem_imagem=False, versao=None,
            classe="avatar"):
     """Foto/logo se houver; senão avatar bonito com as iniciais."""
     if tem_imagem:
-        v = f"?v={esc(str(versao))}" if versao else ""
+        # ".2" quebra o cache de quem guardou uma resposta quebrada da
+        # foto (private, 24h) antes da correção da rota /midia.
+        v = f"?v={quote(str(versao))}.2" if versao else "?v=2"
         return (f'<img class="{classe}" src="/midia/{tipo_midia}/{usuario_id}{v}" '
-                f'alt="{esc(nome)}" loading="lazy">')
+                f'alt="{esc(nome)}" data-iniciais="{esc(iniciais(nome))}" '
+                f'loading="lazy">')
     return (f'<span class="{classe} avatar-iniciais" '
             f'aria-label="{esc(nome)}">{esc(iniciais(nome))}</span>')
 
@@ -453,7 +456,7 @@ def form_login():
     return f"""
 <h1>Entrar</h1>
 <form method="post" action="/login" class="cartao form">
-  {campo("Telefone / WhatsApp", "telefone", "", tipo="tel", obrigatorio=True, inputmode="tel")}
+  {campo("Telefone / WhatsApp", "telefone", "", obrigatorio=True, autocomplete="username")}
   {campo("Senha", "senha", "", tipo="password", obrigatorio=True)}
   <button class="btn btn-grande" type="submit">Entrar</button>
   <p class="centro">Ainda não tem conta? <a href="/cadastro">Criar conta</a></p>
