@@ -42,11 +42,11 @@ def cenario(db):
     emp2 = dom.cadastrar(db, "empresa", "Restaurante Sabor", "31999990002",
                          CPFS[1], "Belo Horizonte", "senha123", 1)
     ana = dom.cadastrar(db, "freelancer", "Ana Silva", "31999990003",
-                        CPFS[2], "Contagem", "senha123", 1)
+                        CPFS[2], "Contagem", "senha123", 1, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
     beto = dom.cadastrar(db, "freelancer", "Beto Lima", "31999990004",
-                         CPFS[3], "Contagem", "senha123", 1)
+                         CPFS[3], "Contagem", "senha123", 1, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
     cris = dom.cadastrar(db, "freelancer", "Cris Reis", "31999990005",
-                         CPFS[4], "Betim", "senha123", 1)
+                         CPFS[4], "Betim", "senha123", 1, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
     # Cadastros: emp1/ana/beto hoje, emp2 há 20 dias, cris há 40 dias.
     for usuario, dias in ((emp1, 0), (ana, 0), (beto, 0), (emp2, 20),
                           (cris, 40)):
@@ -342,6 +342,64 @@ class TestDashboardHttp(unittest.TestCase):
         colunas = [l["name"] for l in db.query("PRAGMA table_info(sessoes)")]
         self.assertIn("ultima_atividade_em", colunas)
         self.assertEqual(len(db.query("SELECT token FROM sessoes")), 1)
+
+
+class TestLoginAdminTelaPrincipal(unittest.TestCase):
+    """Admin geral entra pela tela de login principal (2026-12-22):
+    mesmas credenciais de ambiente, sessão admin separada, dashboard."""
+
+    def setUp(self):
+        self.db = LocalDB(":memory:")
+        inicializar(self.db)
+        self.app = App(db=self.db, configurado=True)
+        self.ana = dom.cadastrar(
+            self.db, "freelancer", "Ana Silva", "31999990003", CPFS[2],
+            "Contagem", "senha123", 1,
+            chave_pix="freelancer.teste@exemplo.com",
+            chave_pix_tipo="email", declaracao_pix=1)
+
+    def _login(self, telefone, senha):
+        return self.app.tratar("POST", "/login", {},
+                               {"telefone": telefone, "senha": senha}, {})
+
+    def _cookie(self, headers):
+        for nome, valor in headers:
+            if nome == "Set-Cookie" and valor.startswith("sessao="):
+                return valor.split(";")[0].split("=", 1)[1]
+        return ""
+
+    def test_admin_loga_pela_tela_principal_e_cai_no_dashboard(self):
+        status, _, _, headers = self._login("admin-teste",
+                                            "senha-teste-admin")
+        self.assertEqual(status, 303)
+        self.assertIn(("Location", "/admin"), headers)
+        token = self._cookie(headers)
+        usuario, papel = dom.sessao_usuario(self.db, token)
+        self.assertEqual((usuario, papel), (None, "admin"))
+        status, _, corpo, _ = self.app.tratar(
+            "GET", "/admin", {}, {}, {"sessao": token})
+        self.assertEqual(status, 200)
+        self.assertIn("Administração".encode(), corpo)
+
+    def test_senha_errada_nao_entra_e_nao_vaza_admin(self):
+        for telefone, senha in (("admin-teste", "errada"),
+                                ("outro", "senha-teste-admin")):
+            status, _, corpo, headers = self._login(telefone, senha)
+            self.assertEqual(status, 400)
+            self.assertIn("telefone ou senha incorretos".encode(), corpo)
+            self.assertNotIn("admin", corpo.decode().lower()
+                             .replace("layon work", ""))
+            self.assertFalse(self._cookie(headers))
+
+    def test_usuario_comum_segue_normal_e_admin_login_antigo_vive(self):
+        status, _, _, headers = self._login("31999990003", "senha123")
+        self.assertEqual(status, 303)
+        self.assertIn(("Location", "/freelancer"), headers)
+        status, _, _, headers = self.app.tratar(
+            "POST", "/admin/login", {},
+            {"usuario": "admin-teste", "senha": "senha-teste-admin"}, {})
+        self.assertEqual(status, 303)
+        self.assertIn(("Location", "/admin"), headers)
 
 
 if __name__ == "__main__":

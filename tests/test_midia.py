@@ -33,9 +33,9 @@ def banco_com_usuarios():
     empresa = dom.cadastrar(db, "empresa", "Buffet Sabor", "31999990001",
                             "529.982.247-25", "Contagem", "senha123", True)
     ana = dom.cadastrar(db, "freelancer", "Ana Silva", "31988880001",
-                        "11144477735", "Contagem", "senha123", True)
+                        "11144477735", "Contagem", "senha123", True, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
     bruno = dom.cadastrar(db, "freelancer", "Bruno Lima", "31988880002",
-                          "390.533.447-05", "Contagem", "senha123", True)
+                          "390.533.447-05", "Contagem", "senha123", True, chave_pix="freelancer.teste@exemplo.com", chave_pix_tipo="email", declaracao_pix=1)
     return db, empresa, ana, bruno
 
 
@@ -63,6 +63,13 @@ class TestValidacaoImagem(unittest.TestCase):
         arg = _turso_arg(PNG)
         self.assertEqual(arg["type"], "blob")
         self.assertEqual(_turso_value(arg), PNG)
+
+    def test_turso_blob_value_e_sem_padding(self):
+        # Célula fora do formato ("value" em vez de "base64", padding
+        # ausente) não pode virar foto vazia servida com 200.
+        b64 = base64.b64encode(PNG).decode().rstrip("=")
+        self.assertEqual(_turso_value({"type": "blob", "value": b64}), PNG)
+        self.assertEqual(_turso_value({"type": "blob", "base64": b64}), PNG)
 
 
 class TestSalvarRemover(unittest.TestCase):
@@ -187,12 +194,12 @@ class TestMidiaHTTP(unittest.TestCase):
             "consentimento": "1", "imagem_base64": b64(PNG)})
         self.assertEqual((status, destino), (303, "/empresa"))
         status, _, _, _ = ana.pedir("POST", "/cadastro", {
-            "tipo": "freelancer", "nome": "Ana Silva", "telefone": "31988880001",
+            "tipo": "freelancer", "chave_pix": "freelancer.teste@exemplo.com", "chave_pix_tipo": "email", "declaracao_pix": "1", "nome": "Ana Silva", "telefone": "31988880001",
             "cpf": "11144477735", "cidade": "Contagem", "senha": "senha123",
             "consentimento": "1", "imagem_base64": b64(JPEG)})
         self.assertEqual(status, 303)
         bruno.pedir("POST", "/cadastro", {
-            "tipo": "freelancer", "nome": "Bruno Lima", "telefone": "31988880002",
+            "tipo": "freelancer", "chave_pix": "freelancer.teste@exemplo.com", "chave_pix_tipo": "email", "declaracao_pix": "1", "nome": "Bruno Lima", "telefone": "31988880002",
             "cpf": "390.533.447-05", "cidade": "Contagem", "senha": "senha123",
             "consentimento": "1"})
         ids = {l["telefone"]: l["id"] for l in
@@ -286,7 +293,7 @@ class TestMidiaHTTP(unittest.TestCase):
         # cadastro com imagem inválida não cria conta
         visitante = Cliente(self.porta)
         status, _, _, html = visitante.pedir("POST", "/cadastro", {
-            "tipo": "freelancer", "nome": "Zé", "telefone": "31977770001",
+            "tipo": "freelancer", "chave_pix": "freelancer.teste@exemplo.com", "chave_pix_tipo": "email", "declaracao_pix": "1", "nome": "Zé", "telefone": "31977770001",
             "cpf": "11144477735", "cidade": "Contagem", "senha": "senha123",
             "consentimento": "1", "imagem_base64": b64(SVG)})
         self.assertEqual(status, 400)
@@ -391,6 +398,62 @@ class TestUploadFotoCelular(unittest.TestCase):
         self.assertIn(b"input.disabled = true", js)
         self.assertIn(b"image/heic", js)
         self.assertIn("Preparando a imagem".encode(), js)
+
+
+class TestFotoAntigaQuebrada(unittest.TestCase):
+    """Regressão 2026-12-22: avatar quebrado no header hospedado.
+
+    Foto antiga gravada como TEXT (base64/repr) ou dado inválido não
+    pode virar 200 com corpo que o navegador não decodifica.
+    """
+
+    def setUp(self):
+        self.db, self.empresa, self.ana, self.bruno = banco_com_usuarios()
+        self.app = App(db=self.db, configurado=False)
+        self.token = dom.criar_sessao(self.db, self.ana["id"], "freelancer")
+
+    def _gravar_cru(self, dados):
+        self.db.execute(
+            "INSERT INTO imagens_perfil (usuario_id, mime, dados, "
+            "atualizado_em) VALUES (?,?,?,?) ON CONFLICT(usuario_id) "
+            "DO UPDATE SET mime=excluded.mime, dados=excluded.dados, "
+            "atualizado_em=excluded.atualizado_em",
+            (self.ana["id"], "image/png", dados, "2026-12-22T23:43:00"))
+
+    def _midia(self):
+        return self.app.tratar(
+            "GET", f"/midia/foto/{self.ana['id']}", {}, {},
+            {"sessao": self.token}, {}, {})
+
+    def test_foto_antiga_em_texto_base64_recuperada(self):
+        self._gravar_cru(base64.b64encode(PNG).decode())
+        mime, dados, _ = dom.buscar_imagem(self.db, self.ana["id"])
+        self.assertEqual((mime, dados), ("image/png", PNG))
+        status, tipo, corpo, _ = self._midia()
+        self.assertEqual((status, tipo, corpo), (200, "image/png", PNG))
+
+    def test_foto_antiga_repr_de_bytes_recuperada(self):
+        self._gravar_cru(repr(PNG))
+        self.assertEqual(dom.buscar_imagem(self.db, self.ana["id"])[1], PNG)
+
+    def test_dado_invalido_404_sem_cache_nunca_200_vazio(self):
+        for dados in ("", "nao-e-imagem", b"", b"\x89PNG quebrado"):
+            self._gravar_cru(dados)
+            self.assertIsNone(dom.buscar_imagem(self.db, self.ana["id"]))
+            status, _, corpo, headers = self._midia()
+            self.assertEqual(status, 404)
+            self.assertIn(("Cache-Control", "no-store"), headers)
+
+    def test_avatar_tem_fallback_iniciais_e_cache_novo(self):
+        dom.salvar_imagem(self.db, self.ana, PNG)
+        status, _, corpo, _ = self.app.tratar(
+            "GET", "/diarias", {}, {}, {"sessao": self.token}, {}, {})
+        self.assertEqual(status, 200)
+        self.assertIn(b'data-iniciais="AS"', corpo)
+        self.assertIn(b".2\"", corpo)  # quebra cache da foto quebrada
+        _, _, js, _ = self.app.tratar("GET", "/static/app.js", {}, {}, {}, {}, {})
+        self.assertIn(b"avatarFallback", js)
+        self.assertIn(b"naturalWidth === 0", js)
 
 
 if __name__ == "__main__":
