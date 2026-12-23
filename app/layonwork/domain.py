@@ -822,9 +822,6 @@ def cancelar_diaria(db, empresa_id, diaria_id):
                   f"{diaria['data'][8:10]}/{diaria['data'][5:7]}.",
                   diaria_id)
     auditar(db, empresa_id, "cancelar_diaria", str(diaria_id))
-    _avisar_portaria(db, empresa_id, "diaria_cancelada", diaria,
-                     [a["freelancer_id"] for a in afetados
-                      if a["status"] == "confirmado"])
 
 
 # ------------------------------------------------------------- prioritários
@@ -1628,27 +1625,6 @@ def eu_vou(db, freelancer_id, diaria_id, momento=None):
     auditar(db, freelancer_id, "eu_vou", str(diaria_id))
 
 
-def _avisar_portaria(db, empresa_id, evento, diaria, freelancer_ids):
-    """Aviso automático à portaria (link + e-mail). Nunca quebra a
-    operação principal: qualquer falha aqui é ignorada (o módulo da
-    portaria registra o resultado do e-mail em auditoria)."""
-    try:
-        if not freelancer_ids:
-            return
-        from . import portaria as portaria_mod
-        itens = []
-        for fid in freelancer_ids:
-            u = buscar_usuario(db, fid)
-            if u:
-                itens.append({
-                    "freelancer_id": fid, "freelancer_nome": u["nome"],
-                    "funcao": diaria["funcao"], "data": diaria["data"],
-                    "inicio": diaria["inicio"]})
-        if itens:
-            portaria_mod.notificar_portaria(db, empresa_id, evento, itens)
-    except Exception:
-        pass
-
 
 def confirmar(db, empresa_id, diaria_id, interesse_id):
     diaria = diaria_da_empresa(db, empresa_id, diaria_id)
@@ -1684,15 +1660,13 @@ def confirmar(db, empresa_id, diaria_id, interesse_id):
               f"{diaria['data'][8:10]}/{diaria['data'][5:7]} às {diaria['inicio'][11:16]}.",
               diaria_id)
     auditar(db, empresa_id, "confirmar", f"diaria={diaria_id} interesse={interesse_id}")
-    _avisar_portaria(db, empresa_id, "confirmacao", diaria,
-                     [interesse["freelancer_id"]])
 
 
 def cancelar_confirmacao(db, empresa_id, diaria_id, interesse_id,
                          momento=None):
     """Empresa cancela a confirmação de um freelancer (antes do início
-    da diária): a vaga reabre, o freelancer é avisado e a portaria
-    recebe o aviso de NÃO liberar a entrada."""
+    da diária): a vaga reabre e o freelancer é avisado. Na página da
+    portaria ele some da lista automaticamente."""
     momento = momento or agora()
     diaria = diaria_da_empresa(db, empresa_id, diaria_id)
     if momento >= parse_dt(diaria["inicio"]):
@@ -1713,8 +1687,6 @@ def cancelar_confirmacao(db, empresa_id, diaria_id, interesse_id,
               diaria_id)
     auditar(db, empresa_id, "cancelar_confirmacao",
             f"diaria={diaria_id} interesse={interesse_id}")
-    _avisar_portaria(db, empresa_id, "cancelamento_confirmacao", diaria,
-                     [interesse["freelancer_id"]])
 
 def nao_confirmar(db, empresa_id, diaria_id, interesse_id):
     diaria = diaria_da_empresa(db, empresa_id, diaria_id)
@@ -1739,10 +1711,6 @@ def desistir(db, freelancer_id, diaria_id, momento=None):
         raise Erro("diária não encontrada")
     if momento >= parse_dt(diaria["inicio"]):
         raise Erro("não dá para desistir depois do início da diária")
-    antes = db.query(
-        "SELECT status FROM interesses WHERE diaria_id = ? "
-        "AND freelancer_id = ?", (diaria_id, freelancer_id))
-    estava_confirmado = bool(antes and antes[0]["status"] == "confirmado")
     afetadas, _ = db.execute(
         "UPDATE interesses SET status = 'desistiu', atualizado_em = ? "
         "WHERE diaria_id = ? AND freelancer_id = ? "
@@ -1757,9 +1725,6 @@ def desistir(db, freelancer_id, diaria_id, momento=None):
               f"{diaria['data'][8:10]}/{diaria['data'][5:7]}. A vaga reabriu.",
               diaria_id)
     auditar(db, freelancer_id, "desistir", str(diaria_id))
-    if estava_confirmado:
-        _avisar_portaria(db, diaria["empresa_id"], "desistencia", diaria,
-                         [freelancer_id])
 
 
 def interessados_da_diaria(db, empresa_id, diaria_id):

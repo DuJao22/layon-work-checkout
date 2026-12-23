@@ -5,6 +5,7 @@ sem tocar nas rotas nem no domínio.
 Identidade: índigo profundo + âmbar, fundo claro quente, mobile-first.
 """
 from html import escape as esc
+from urllib.parse import quote
 
 # Versão dos estáticos (hash do conteúdo): definida pelo web.py na subida.
 # URL versionada + cache imutável = navegador nunca baixa CSS/JS de novo
@@ -1716,22 +1717,47 @@ def pagina_cobranca_admin(cfg, resumo, faturas, token, cotas=None):
 
 # ------------------------------------------------------------- portaria
 
-def bloco_portaria_empresa(portaria, link, token, email_ativado):
-    """Seção Portaria no painel da empresa: cadastro, link exclusivo
-    e estado do e-mail automático."""
+def bloco_portaria_empresa(portaria, link, token):
+    """Seção Portaria no painel da empresa: cadastro (nome do portão)
+    + sublink exclusivo bem visível para o admin da empresa copiar e
+    enviar à portaria. Sem e-mail (decisão do João, 2026-12-22)."""
     nome = portaria["nome"] if portaria else "Portaria"
-    email = (portaria.get("email") or "") if portaria else ""
     if portaria and link:
+        texto_envio = ("Olá! Este é o link da portaria no Layon Work. "
+                       "Os freelancers confirmados aparecem aqui "
+                       f"automaticamente para liberar a entrada: {link}")
         estado_link = f"""
-      <p class="meta">Link exclusivo da sua portaria (quem tem o link vê
-      só os confirmados da sua empresa, sem login):</p>
-      <p><input type="text" readonly value="{esc(link)}"
+      <p class="meta"><strong>Sublink exclusivo da sua portaria</strong> —
+      copie e envie para a portaria. Quem tem o link vê só os
+      confirmados da sua empresa, sem login, e as confirmações
+      aparecem lá automaticamente:</p>
+      <p><input id="link-portaria" type="text" readonly value="{esc(link)}"
         style="width:100%;padding:.7rem;border:1.5px solid var(--linha);
         border-radius:12px" onclick="this.select()"></p>
-      <p><a class="btn btn-claro" href="{esc(link)}" target="_blank"
-        rel="noopener">Abrir página da portaria</a></p>
+      <p>
+        <button class="btn" type="button" id="copiar-link-portaria"
+          onclick="copiarLinkPortaria()">📋 Copiar link</button>
+        <a class="btn btn-claro" target="_blank" rel="noopener"
+          href="https://wa.me/?text={quote(texto_envio)}">💬 Enviar para a portaria</a>
+        <a class="btn btn-claro" href="{esc(link)}" target="_blank"
+          rel="noopener">Abrir página da portaria</a>
+      </p>
+      <script>
+      function copiarLinkPortaria() {{
+        var campo = document.getElementById('link-portaria');
+        var botao = document.getElementById('copiar-link-portaria');
+        function feito() {{ botao.textContent = '✅ Link copiado'; }}
+        if (navigator.clipboard && navigator.clipboard.writeText) {{
+          navigator.clipboard.writeText(campo.value).then(feito, function() {{
+            campo.select(); document.execCommand('copy'); feito();
+          }});
+        }} else {{
+          campo.select(); document.execCommand('copy'); feito();
+        }}
+      }}
+      </script>
       <form method="post" action="/empresa/portaria/regenerar" class="inline"
-        onsubmit="return confirm('Gerar um link novo? O link atual para de funcionar na hora.')">
+        onsubmit="return confirm('Gerar um link novo? O link atual para de funcionar na hora e você precisa enviar o novo para a portaria.')">
         {csrf(token)}<button class="btn btn-claro" type="submit">🔄 Gerar link novo</button>
       </form>
       <form method="post" action="/empresa/portaria/revogar" class="inline"
@@ -1740,41 +1766,28 @@ def bloco_portaria_empresa(portaria, link, token, email_ativado):
       </form>"""
     elif portaria:
         estado_link = ('<p class="meta">⚠️ O link da portaria está revogado — '
-                       'salve o cadastro para gerar um link novo.</p>')
+                       'salve o cadastro para gerar um link novo e enviar '
+                       'para a portaria.</p>')
     else:
         estado_link = ('<p class="meta">Cadastre a portaria e o sistema gera '
-                       'o link exclusivo dela na hora.</p>')
-    if email and email_ativado:
-        estado_email = ('<p class="meta">✅ E-mail automático ativo: ao '
-                        'confirmar (ou cancelar) um freelancer, a portaria '
-                        'recebe o aviso para liberar a entrada.</p>')
-    elif email:
-        estado_email = ('<p class="meta">⚠️ E-mail da portaria cadastrado, '
-                        'mas o disparo automático ainda não foi ativado no '
-                        'servidor — a página da portaria já funciona pelo '
-                        'link acima.</p>')
-    else:
-        estado_email = ('<p class="meta">Sem e-mail cadastrado, a portaria '
-                        'acompanha só pela página do link (atualiza '
-                        'sozinha).</p>')
+                       'o sublink exclusivo dela na hora, para você copiar '
+                       'e enviar para a portaria.</p>')
     return f"""
 <section class="cartao" id="portaria">
   <h2>🚪 Portaria — liberar entrada</h2>
-  <p class="meta">Confirmou um freelancer? Ele aparece na página da sua
-  portaria para conferir foto, nome, função e horário e liberar a
-  entrada — sem CPF, sem telefone, sem chave Pix.</p>
+  <p class="meta">A portaria é avisada automaticamente: confirmou um
+  freelancer, o nome aparece no link da portaria (foto, função e
+  horário) e a liberação é automática — sem CPF, sem telefone, sem
+  chave Pix. Você só copia o sublink abaixo e envia para a portaria
+  uma vez.</p>
   <form method="post" action="/empresa/portaria" class="form">
     {csrf(token)}
     {campo("Nome do local / portão", "nome", nome, obrigatorio=True,
            dica="Ex.: Portaria principal, Portão B, Recepção do buffet")}
-    {campo("E-mail da portaria (opcional)", "email", email, tipo="email",
-           dica="Se preencher, cada confirmação/cancelamento dispara um e-mail automático para a portaria.")}
     <button class="btn" type="submit">Salvar portaria</button>
   </form>
   {estado_link}
-  {estado_email}
 </section>"""
-
 
 def pagina_portaria(dados, token):
     """Página pública da portaria (link exclusivo): grande, legível de

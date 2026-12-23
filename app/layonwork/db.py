@@ -651,8 +651,9 @@ SCHEMA = [
     "ON itens_fatura(gratuito, presenca_id)",
     # Portaria da empresa: página exclusiva por link (token longo,
     # revogável/regenerável) com os confirmados de hoje/próximas horas
-    # para liberar a entrada, + e-mail automático opcional (Resend).
-    # Uma portaria por empresa. Token nunca vai para log/auditoria.
+    # para liberar a entrada. Uma portaria por empresa; o admin da
+    # empresa copia o sublink e envia à portaria (sem e-mail — coluna
+    # `email` é legado, sem uso). Token nunca vai para log/auditoria.
     """CREATE TABLE IF NOT EXISTS portarias (
         empresa_id INTEGER PRIMARY KEY REFERENCES usuarios(id),
         nome TEXT NOT NULL DEFAULT 'Portaria',

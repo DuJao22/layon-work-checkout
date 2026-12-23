@@ -1032,7 +1032,7 @@ class App:
                 portaria_mod.portaria_da_empresa(db, empresa["id"]),
                 portaria_mod.link_portaria(
                     portaria_mod.portaria_da_empresa(db, empresa["id"])),
-                token_csrf, portaria_mod.email_configurado())}
+                token_csrf)}
             {tpl.bloco_notificacoes_telefone()}
             <h2>Avaliações recebidas</h2>
             {tpl.lista_avaliacoes(dom.avaliacoes_recebidas(db, empresa["id"]))}"""
@@ -1042,8 +1042,7 @@ class App:
             self.conferir_csrf(ctx, form)
             if caminho == "/empresa/portaria":
                 portaria_mod.salvar_portaria(
-                    db, empresa["id"], form.get("nome", ""),
-                    form.get("email", ""))
+                    db, empresa["id"], form.get("nome", ""))
                 aviso = "Portaria+salva"
             elif caminho.endswith("/regenerar"):
                 portaria_mod.regenerar_link(db, empresa["id"])
