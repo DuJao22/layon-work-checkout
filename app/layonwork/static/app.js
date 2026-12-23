@@ -1,5 +1,24 @@
 // Layon Work — interações da interface base (código próprio).
 (function () {
+  // Avatar que não carrega (foto antiga/corrompida, 404, rede) vira
+  // iniciais — nunca o ícone de imagem quebrada do navegador.
+  function avatarFallback(img) {
+    if (!img || img.dataset.fallback) return;
+    img.dataset.fallback = "1";
+    var span = document.createElement("span");
+    span.className = img.className + " avatar-iniciais";
+    span.setAttribute("aria-label", img.alt || "");
+    span.textContent = img.dataset.iniciais || "?";
+    img.replaceWith(span);
+  }
+  document.addEventListener("error", function (e) {
+    if (e.target && e.target.matches &&
+        e.target.matches("img.avatar")) avatarFallback(e.target);
+  }, true);
+  document.querySelectorAll("img.avatar").forEach(function (img) {
+    if (img.complete && img.naturalWidth === 0) avatarFallback(img);
+  });
+
   // Bottom nav: marca a aba da página atual.
   var caminho = location.pathname;
   document.querySelectorAll(".nav-inferior a").forEach(function (a) {
