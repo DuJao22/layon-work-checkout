@@ -644,8 +644,10 @@ def validar_diaria(dados, momento=None):
         raise Erro("data da diária inválida")
     inicio = parse_dt(f"{data}T{(dados.get('inicio') or '').strip()}")
     termino = parse_dt(f"{data}T{(dados.get('termino') or '').strip()}")
-    if termino <= inicio:
+    if termino == inicio:
         raise Erro("o término precisa ser depois do início")
+    if termino < inicio:
+        termino += timedelta(days=1)  # evento que vira a meia-noite (ex.: 18h-2h)
     try:
         vagas = int(dados.get("vagas") or 0)
     except (TypeError, ValueError):
